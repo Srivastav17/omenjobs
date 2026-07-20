@@ -25,9 +25,53 @@ with reasoning, and `omen ui` serves a local dashboard.
 **Phase 4 complete** — resume tailoring. Per-job resumes are generated,
 checked for fabrication, and rendered to ATS-readable PDF.
 
-**Not built yet** — application submission. Nothing fills a form or
-submits anything. LinkedIn, Indeed, and Naukri discovery is also stubbed
-out pending their browser adapters.
+**Phase 5 complete** — pre-application review. Every tailored resume is
+checked before it can be sent: contact details present, no section or
+employer dropped, skills traceable to the master, and no skill the
+posting asks for silently omitted.
+
+**Phase 6 partial** — application forms. `omen apply --job N --fill`
+opens the posting, fills what it can identify, and hands the browser
+over. It never clicks submit; see below.
+
+**Not built** — LinkedIn, Indeed, and Naukri discovery, and cover letter
+generation.
+
+### What this deliberately will not do
+
+- **Submit an application.** The automation stops with the form filled
+  and the browser open. Submitting is irreversible, goes to a real
+  employer, and is a claim about who you are — so it stays a human
+  action. Every run ends by asking whether you submitted, and records
+  only what you say.
+- **Solve CAPTCHAs.** Greenhouse forms carry a reCAPTCHA. Its presence
+  is reported as a blocker, not worked around.
+- **Guess at an answer.** A field with no matching fact in your profile
+  is left blank and listed. That includes voluntary EEO questions, which
+  are answered only from what you record yourself and are never inferred.
+
+### Form filling: what actually works
+
+| Form | Result |
+|---|---|
+| Greenhouse-hosted (Zenoti, PhonePe) | fills essentially completely |
+| Greenhouse embedded in a company page (HighRadius) | 7 of 10 |
+| Hand-built company forms (Okta) | 12 of 22 |
+| Forms with react-select dropdowns (Degreed) | 11 of 20 — **dropdowns do not commit** |
+
+The last row is a known unsolved bug. The value is typed and an option is
+clicked, the call reports success, and the field stays empty. Treat any
+dropdown as yours to complete until this is fixed.
+
+## A typical run
+
+```powershell
+omen search                   # poll the configured company boards
+omen analyze                  # score what was found against your resume
+omen tailor                   # write a resume per job that cleared the bar
+omen apply --job 3 --fill     # open it, fill it; you check and submit
+omen ui                       # read the reasoning in a browser
+```
 
 ## Setup
 
@@ -56,6 +100,7 @@ Put your master resume at `config/resume.md` (or point
 | `omen search` | Search enabled sites and store what they return |
 | `omen analyze` | Score stored jobs against your resume |
 | `omen tailor` | Generate a tailored resume per recommended job |
+| `omen apply --job N` | Stage an application; add `--fill` to fill the form |
 | `omen ui` | Serve the dashboard at http://127.0.0.1:8787 |
 | `omen sites` | List site plugins and what each one can do |
 | `omen config` | Show effective configuration after all overrides |
@@ -119,6 +164,55 @@ The PDF is single-column with a real text layer. ATS parsers extract text,
 and the things that make a resume look designed — columns, text boxes,
 tables, graphics — are exactly what turn that extraction into garbage.
 
+## Pre-application review
+
+Every tailored resume is checked before it can be sent. Two passes:
+
+**Structural**, in code, because these are facts rather than judgements:
+
+- Contact details actually present in the *rendered* document
+- No section missing — summary, experience, education, skills
+- Every employer kept, so there is no unexplained gap in the timeline
+- Recent roles not compressed to a single line
+- Every listed skill traceable to your master resume
+- **Skills the posting asks for that you have and the tailoring dropped**
+  — the expensive mistake, since it is a match the ATS filter never sees.
+  Reported as a coverage percentage.
+
+**Editorial**, from the model, which sees your master resume, the posting,
+and the tailored resume together. That context is what lets it say the
+summary misses the point of this specific role.
+
+Findings carry a severity. `BLOCKING` means do not send. Nothing is
+rewritten — the review reports and you decide.
+
+This exists because the first live run caught the model lifting
+requirement phrases straight out of a posting and listing them as the
+candidate's own skills: "Excellent communication and presentation
+skills", "Ability to deal with ambiguity". None were in the master
+resume. That is fabrication by copy-paste, and the numeric guard could
+not see it.
+
+## Applying
+
+```powershell
+omen apply --job 3            # stage: open the posting, show your answers
+omen apply --job 3 --fill     # also fill the form, then hand it over
+```
+
+The application is recorded before the browser opens, so an interrupted
+run leaves a trace rather than a silent gap. Guards that hold:
+
+- The daily cap (`application.max_per_day`) is a limit, not a suggestion
+- A second application to a role already submitted is refused
+- **Submission is recorded only when you confirm it** — never inferred
+  from a page, because a wrong guess corrupts both the quota and the
+  history. Declining leaves the row a draft so the job is offered again.
+
+Answers come from `config/profile.yaml`: personal details, links, and the
+optional `screening` and `self_identification` blocks. Anything you leave
+blank there stays blank on the form.
+
 ## Logging into LinkedIn, Indeed, and Naukri
 
 These use social sign-in, so there is no password for OMEN to submit even
@@ -147,8 +241,15 @@ src/omen_jobs/
   storage/     SQLite, migrations, repositories, unit of work
   browser/     Playwright driver, persisted sessions, interactive login
   sites/       job source plugins and the registry that builds them
+  sites/forms/ application form adapters: Greenhouse, and a generic
+               label-matcher for hand-built company forms
+  ai/          LLM client, job scoring, resume tailoring, resume review
+  documents/   fabrication guard, PDF rendering, versioned storage
   tracker/     dashboard aggregation, daily quota enforcement
+  web/         local dashboard served from the standard library
   search.py    runs site plugins and persists what they find
+  analysis.py  scores stored jobs and records the results
+  apply.py     stages applications, fills forms, records outcomes
   context.py   composition root - wires everything together
   cli.py       Typer command surface
 ```
