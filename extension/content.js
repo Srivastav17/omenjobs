@@ -61,13 +61,74 @@ function optionsFor(el) {
   return [];
 }
 
+/**
+ * The question a radio button answers.
+ *
+ * A radio's own label is its option text - "Yes", "No" - which answers
+ * nothing on its own. The question lives on the enclosing group, so
+ * without this every radio on Google's form was reported as a field
+ * called "Yes" and matched nothing.
+ */
+function radioQuestion(el) {
+  const group = el.closest("fieldset, [role=radiogroup], [role=group]");
+  if (group) {
+    const legend = group.querySelector("legend, [role=heading], .question, label");
+    if (legend) {
+      const text = clean(legend.innerText);
+      // A legend that is just the option text is the wrong element.
+      if (text.length > 3 && !/^(yes|no)$/i.test(text)) return text;
+    }
+    const aria = group.getAttribute("aria-label");
+    if (aria) return clean(aria);
+  }
+
+  // Fall back to the nearest preceding block of text, which is how forms
+  // that use no fieldset still present the question visually.
+  let node = el.parentElement;
+  for (let depth = 0; node && depth < 5; depth++, node = node.parentElement) {
+    const text = clean(node.innerText);
+    if (text.length > 12 && !/^(yes|no)/i.test(text)) {
+      return text.split("
+")[0].slice(0, 160);
+    }
+  }
+  return "";
+}
+
 /** Collect every fillable field on the page. */
 function scan() {
   const fields = [];
+  const radioGroups = new Set();
+
   document.querySelectorAll("input, select, textarea").forEach((el, index) => {
     if (el.type === "hidden") return;
     if (ACTION_TYPES.includes((el.type || "").toLowerCase())) return;
     if (!isVisible(el)) return;
+
+    // One entry per radio group, not per option: the group is the
+    // question, and the options are the answers to choose between.
+    if (el.type === "radio") {
+      const groupKey = el.name || radioQuestion(el);
+      if (!groupKey || radioGroups.has(groupKey)) return;
+      radioGroups.add(groupKey);
+
+      const peers = el.name
+        ? [...document.querySelectorAll(`input[type=radio][name="${CSS.escape(el.name)}"]`)]
+        : [el];
+      peers.forEach((peer, i) => {
+        peer.dataset.omenIndex = `${index}:${i}`;
+      });
+
+      fields.push({
+        id: String(index),
+        label: radioQuestion(el),
+        name: el.name || "",
+        type: "radio",
+        required: el.required || el.getAttribute("aria-required") === "true",
+        options: peers.map((peer) => labelFor(peer)).filter(Boolean),
+      });
+      return;
+    }
 
     const label = labelFor(el);
     if (!label && !el.id && !el.name) return;
@@ -85,8 +146,24 @@ function scan() {
   return fields;
 }
 
+/** Click the radio in a group whose label matches the answer. */
+function selectRadio(groupId, value) {
+  const peers = [...document.querySelectorAll(`[data-omen-index^="${groupId}:"]`)];
+  const wanted = norm(value);
+  for (const peer of peers) {
+    if (norm(labelFor(peer)) === wanted) {
+      peer.click();
+      return true;
+    }
+  }
+  return false;
+}
+
 function elementFor(id) {
-  return document.querySelector(`[data-omen-index="${id}"]`);
+  return (
+    document.querySelector(`[data-omen-index="${id}"]`) ||
+    document.querySelector(`[data-omen-index^="${id}:"]`)
+  );
 }
 
 /**
@@ -200,7 +277,10 @@ async function run() {
 
     try {
       const tag = el.tagName.toLowerCase();
-      if (tag === "select") {
+      if (el.type === "radio" || answer.type === "radio") {
+        if (selectRadio(answer.id, answer.value)) filled++;
+        else skipped.push({ label: answer.label, reason: "option not offered" });
+      } else if (tag === "select") {
         if (selectOption(el, answer.value)) filled++;
         else skipped.push({ label: answer.label, reason: "option not offered" });
       } else if (el.getAttribute("role") === "combobox") {

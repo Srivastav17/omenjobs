@@ -162,7 +162,9 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     (r"self-?identification data|demographic data survey"
      r"|consent to .* (collecting|processing) my responses", "selfid_consent"),
     (r"acknowledge|i agree|i consent|consent to|privacy notice"
-     r"|notice at collection|please confirm you consent", "acknowledgement"),
+     r"|notice at collection|please confirm you consent"
+     r"|i (hereby )?certify|i confirm|to the best of my knowledge"
+     r"|i understand that", "acknowledgement"),
 )
 
 
