@@ -31,7 +31,7 @@ from omen_jobs.models.application import Application, ApplicationStatus, SubmitM
 from omen_jobs.models.job import Job, JobStatus
 from omen_jobs.sites.forms import FORM_ADAPTERS
 from omen_jobs.sites.forms.generic import GenericForm
-from omen_jobs.sites.forms.base import FillPlan
+from omen_jobs.sites.forms.base import FieldKind, FillPlan, PlannedEntry
 from omen_jobs.storage.unit_of_work import UnitOfWork
 
 log = get_logger(__name__)
@@ -53,6 +53,7 @@ class FillOutcome:
     failures: list[str] = field(default_factory=list)
     screenshot: Path | None = None
     final_url: str = ""
+    suggestions: list[Any] = field(default_factory=list)
 
     @property
     def looks_submitted(self) -> bool:
@@ -97,12 +98,15 @@ class ApplyService:
     """
 
     def __init__(
-        self, uow: UnitOfWork, tracker: Any, profile: Any, settings: Any
+        self, uow: UnitOfWork, tracker: Any, profile: Any, settings: Any,
+        answerer: Any = None,
     ) -> None:
         self._uow = uow
         self._tracker = tracker
         self._profile = profile
         self._settings = settings
+        self._answerer = answerer
+        self._current_job: Any = None
 
     def prepare(self, job: Job) -> ApplicationPacket:
         """Stage an application without opening anything.
@@ -274,6 +278,7 @@ class ApplyService:
                     captcha_present=captcha,
                 )
 
+            self._current_job = packet.job
             fields = await adapter.discover(target)
             plan = build(adapter, fields)
 
@@ -293,6 +298,14 @@ class ApplyService:
                     )
                     adapter, plan = fallback, generic_plan
             failures = await adapter.apply_plan(target, plan)
+
+            # Anything the rules could not map goes to the model, which
+            # answers only where the resume evidences it and refuses
+            # otherwise. The refusals are what reach the user.
+            if self._answerer is not None and plan.unmapped:
+                suggestions = await self._answer_unmapped(target, plan, adapter)
+            else:
+                suggestions = []
 
             screenshot = await driver.capture_failure(page, f"{packet.job.site}-filled")
 
@@ -334,7 +347,50 @@ class ApplyService:
             failures=failures,
             screenshot=screenshot,
             final_url=landed_url,
+            suggestions=suggestions,
         )
+
+    async def _answer_unmapped(self, target: Any, plan: Any, adapter: Any) -> list[Any]:
+        """Ask the model to answer what the rules could not map.
+
+        Only usable answers are entered. An answer the model could not
+        evidence is left in the plan as the user's to complete.
+        """
+        askable = [
+            f for f in plan.unmapped
+            if f.label and len(f.label) > 8 and f.kind is not FieldKind.FILE
+        ]
+        if not askable:
+            return []
+
+        try:
+            suggestions = await self._answerer.answer(
+                [(f.label, f.options) for f in askable], job=self._current_job
+            )
+        except OmenError as exc:
+            log.warning("apply.answerer_failed", error=str(exc))
+            return []
+
+        by_label = {s.question: s for s in suggestions}
+        entered = 0
+        for field_ in askable:
+            suggestion = by_label.get(field_.label)
+            if suggestion is None or not suggestion.is_usable:
+                continue
+            try:
+                await adapter.apply_plan(
+                    target,
+                    _single_entry_plan(field_, suggestion.answer),
+                )
+                entered += 1
+                plan.unmapped.remove(field_)
+            except Exception as exc:
+                log.warning(
+                    "apply.suggestion_failed", label=field_.label[:40], error=str(exc)
+                )
+
+        log.info("apply.answered", asked=len(askable), entered=entered)
+        return suggestions
 
     def _latest_resume(self, job: Job) -> Path | None:
         """Return the newest generated resume for a job, if any."""
@@ -393,6 +449,13 @@ async def _detect_captcha(page: Any, adapter: Any) -> bool:
         )
     except Exception:
         return True
+
+
+def _single_entry_plan(field_: Any, value: str) -> FillPlan:
+    """Wrap one field and value as a plan, so the adapter can enter it."""
+    plan = FillPlan()
+    plan.entries.append(PlannedEntry(field_, value, source="answered from resume"))
+    return plan
 
 
 __all__ = ["ApplicationPacket", "ApplyService", "FillOutcome", "SubmitMode"]

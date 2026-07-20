@@ -8,6 +8,7 @@ keeps the layers independently testable.
 from __future__ import annotations
 
 from functools import cached_property
+from typing import Any
 from pathlib import Path
 
 from omen_jobs.ai.analyzer import JobAnalyzer
@@ -184,6 +185,38 @@ class AppContext:
                 if threshold is not None
                 else self._settings.application.min_score_to_apply
             ),
+        )
+
+    def apply_service(self) -> Any:
+        """Build the apply service, with resume-backed question answering.
+
+        The answerer is what lets a form question with no profile field -
+        "do you have hands-on experience with X?" - be answered from the
+        resume where it is evidenced, and surfaced to the user where it is
+        not.
+
+        Returns:
+            An :class:`ApplyService`.
+        """
+        from omen_jobs.ai.answerer import FormAnswerer
+        from omen_jobs.apply import ApplyService
+
+        prefs = self.profile.preferences
+        answerer = FormAnswerer(
+            AIClient.from_settings(self._settings.ai),
+            model=self._settings.ai.models.analysis,
+            resume=self.master_resume(),
+            profile_facts={
+                "Notice period": f"{prefs.notice_period_days} days",
+                "Work authorisation": prefs.work_authorization or "not stated",
+                "Needs visa sponsorship": "No" if not prefs.requires_visa_sponsorship else "Yes",
+                "Years of experience": f"{prefs.years_of_experience:g}",
+                "Willing to relocate": "Yes" if prefs.willing_to_relocate else "No",
+                "Preferred locations": ", ".join(prefs.preferred_locations),
+            },
+        )
+        return ApplyService(
+            self.uow, self.tracker, self.profile, self._settings, answerer=answerer
         )
 
     def document_service(self) -> DocumentService:
