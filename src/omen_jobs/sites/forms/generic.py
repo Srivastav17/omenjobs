@@ -105,10 +105,11 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\bwebsite\b|portfolio|personal site|blog", "portfolio"),
     (r"^city$|current city|city of residence", "city"),
     (r"^state$|state of residence|province", "state"),
-    # "the status that allows you to work and live in that Country" is a
-    # visa-status question that happens to contain the word country. It
-    # must not receive "India" - the option list does not even hold it.
-    (r"status that allows|immigration status|work status", None),
+    # "the status that allows you to work and live in that Country" asks
+    # about immigration status, not location - it must never receive
+    # "India". Answered from work_status when recorded, left alone when
+    # not, since it is a legal declaration.
+    (r"status that allows|immigration status|work status", "work_status"),
     # Anchored on being *located*, not merely on the word "country".
     # "the country where you're planning to work from" is an eligibility
     # question and belongs to legally_authorized further down.
@@ -158,6 +159,8 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     (r"i identify as|gender identity|^gender|what gender", "gender"),
     (r"veteran", "veteran_status"),
     (r"ethnicit|^race|racial", "ethnicity"),
+    (r"self-?identification data|demographic data survey"
+     r"|consent to .* (collecting|processing) my responses", "selfid_consent"),
     (r"acknowledge|i agree|i consent|consent to|privacy notice"
      r"|notice at collection|please confirm you consent", "acknowledgement"),
 )
@@ -239,11 +242,23 @@ def profile_answers(profile: Any) -> dict[str, str]:
         )
 
     for source, keys in (
-        (self_id, ("gender", "pronouns", "lgbtq", "disability", "veteran_status", "ethnicity")),
+        (
+            self_id,
+            (
+                "gender",
+                "pronouns",
+                "lgbtq",
+                "disability",
+                "veteran_status",
+                "ethnicity",
+                "selfid_consent",
+            ),
+        ),
         (
             screening,
             (
                 "legally_authorized",
+                "work_status",
                 "requires_sponsorship",
                 "related_to_employee",
                 "previously_employed",

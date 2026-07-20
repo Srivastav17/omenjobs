@@ -132,6 +132,7 @@ class Screening(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     legally_authorized: str = ""      # authorised to work in the country
+    work_status: str = ""             # citizen / work visa / needs sponsorship
     requires_sponsorship: str = ""    # now or in future
     related_to_employee: str = ""     # family/personal relationship at the company
     previously_employed: str = ""     # worked there before
@@ -167,6 +168,7 @@ class SelfIdentification(BaseModel):
     disability: str = ""
     veteran_status: str = ""
     ethnicity: str = ""
+    selfid_consent: str = ""    # consent to process the answers above
 
 
 class UserProfile(BaseModel):

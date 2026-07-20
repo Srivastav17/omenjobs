@@ -25,6 +25,7 @@ from typing import Any
 from omen_jobs.core.clock import utcnow
 from omen_jobs.core.exceptions import (
     InterventionReason,
+    OmenError,
     InterventionRequired,
     SiteError,
 )
@@ -218,6 +219,85 @@ class ApplyService:
         assert packet.application is not None
         log.info("apply.abandoned", job_id=packet.job.id, company=packet.job.company)
         return packet.application
+
+    async def preflight(self, packet: ApplicationPacket, *, driver: Any) -> list[Any]:
+        """Inspect the form without filling it, and report what is unknown.
+
+        Runs headless and touches nothing. The point is to find the
+        questions that neither the rules nor the resume can answer BEFORE
+        a browser opens, so they can be answered once and recorded rather
+        than discovered halfway through an application.
+
+        Args:
+            packet: The staged application.
+            driver: An unstarted browser driver.
+
+        Returns:
+            The :class:`OpenQuestion` list, empty when nothing is unknown.
+        """
+        from omen_jobs.questions import from_fill
+
+        adapter_class = FORM_ADAPTERS.get(packet.job.site) or GenericForm
+        adapter = adapter_class()
+        fallback = GenericForm()
+
+        await driver.start(headless=True)
+        try:
+            context = await driver.new_context()
+            page = await context.new_page()
+            await driver.goto(page, packet.job.url)
+            await page.wait_for_timeout(3000)
+
+            target = (
+                adapter.form_frame(page) if hasattr(adapter, "form_frame") else page
+            )
+            if hasattr(adapter, "reveal_form"):
+                await adapter.reveal_form(target)
+
+            fields = await adapter.discover(target)
+            plan = adapter.plan(
+                fields,
+                profile=self._profile,
+                resume_path=packet.resume_path,
+                captcha_present=False,
+            )
+            if adapter is not fallback:
+                generic_plan = fallback.plan(
+                    await fallback.discover(target),
+                    profile=self._profile,
+                    resume_path=packet.resume_path,
+                    captcha_present=False,
+                )
+                if len(generic_plan.entries) > len(plan.entries):
+                    plan = generic_plan
+
+            suggestions: list[Any] = []
+            askable = [
+                f for f in plan.unmapped
+                if f.label and len(f.label) > 8 and f.kind is not FieldKind.FILE
+            ]
+            if self._answerer is not None and askable:
+                try:
+                    suggestions = await self._answerer.answer(
+                        [(f.label, f.options) for f in askable], job=packet.job
+                    )
+                except OmenError as exc:
+                    log.warning("preflight.answerer_failed", error=str(exc))
+
+            answered = {s.question for s in suggestions if s.is_usable}
+            plan.unmapped = [f for f in plan.unmapped if f.label not in answered]
+
+            open_questions = from_fill(plan, suggestions, packet.job)
+        finally:
+            await driver.close()
+
+        log.info(
+            "preflight.done",
+            job_id=packet.job.id,
+            unknown=len(open_questions),
+            required_unknown=sum(1 for q in open_questions if q.required),
+        )
+        return open_questions
 
     async def fill(
         self,
