@@ -137,6 +137,9 @@ class Screening(BaseModel):
     previously_employed: str = ""     # worked there before
     non_compete: str = ""             # bound by a non-compete
     acknowledgement: str = ""         # generic consent/acknowledge checkbox
+    open_to_hybrid: str = ""          # willing to work hybrid from their office
+    open_to_onsite: str = ""          # willing to work fully onsite
+    criminal_record: str = ""         # asked by some employers; blank by default
     how_did_you_hear: str = ""
     current_company: str = ""
     current_title: str = ""
