@@ -150,6 +150,7 @@ def dashboard(
     threshold: float,
     analysed_count: int,
     tailored_count: int = 0,
+    applied: list[tuple[Job, str, str]] | None = None,
 ) -> str:
     """Render the main dashboard page.
 
@@ -159,6 +160,7 @@ def dashboard(
         threshold: The configured application threshold.
         analysed_count: How many jobs carry an analysis.
         tailored_count: How many jobs have a generated resume.
+        applied: Applied jobs as (job, outcome, evidence), newest first.
 
     Returns:
         A complete HTML document.
@@ -245,11 +247,41 @@ def dashboard(
             "run <code>omen analyze</code>.</p>"
         )
 
+    # Applied roles get their own section rather than being mixed into the
+    # job list. Once an application is sent the question changes from
+    # "is this worth applying to" to "what happened", and the evidence
+    # for each status is shown so a wrong one can be spotted.
+    applied_html = ""
+    if applied:
+        OUTCOME_COLOURS = {
+            "rejected": "#f87171",
+            "interview": "#4ade80",
+            "offer": "#4ade80",
+            "applied": "#94a3b8",
+        }
+        applied_rows = []
+        for job, outcome, evidence in applied:
+            colour = OUTCOME_COLOURS.get(outcome.lower(), "#94a3b8")
+            applied_rows.append(
+                "<tr>"
+                f"<td><span class='pill' style='color:{colour}'>{_e(outcome)}</span></td>"
+                f"<td><b>{_e(job.company or '')}</b><div class='sub'>{_e(job.title or '')}</div></td>"
+                f"<td class='sub'>{_e(evidence)}</td>"
+                "</tr>"
+            )
+        applied_html = (
+            f"<h2>Applied &mdash; {len(applied)}</h2>"
+            "<div class='card'><table>"
+            "<thead><tr><th>Status</th><th>Role</th><th>How this is known</th></tr></thead>"
+            f"<tbody>{''.join(applied_rows)}</tbody></table></div>"
+        )
+
     body = (
         "<header><h1>OMEN Jobs</h1></header>"
         "<div class='sub'>Local job search dashboard</div>"
         f"<div class='tiles'>{tiles}</div>"
         f"{pipeline}"
+        f"{applied_html}"
         "<h2>Jobs</h2>"
         f"{hint}{table}"
     )

@@ -168,7 +168,31 @@ class _Handler(BaseHTTPRequestHandler):
             threshold=self.context.settings.application.min_score_to_apply,
             analysed_count=analysed,
             tailored_count=tailored,
+            applied=self._applied_rows(),
         )
+
+    def _applied_rows(self) -> list[tuple[Job, str, str]]:
+        """Applied jobs with their outcome and the evidence for it.
+
+        The evidence is shown rather than just the status, because a
+        status is only as good as what it was derived from - "rejected"
+        read out of an email is a different claim from one the user
+        typed, and the difference should be visible.
+        """
+        out: list[tuple[Job, str, str]] = []
+        for job in self.context.uow.jobs.list_by_status(JobStatus.APPLIED, limit=500):
+            outcome, evidence = "applied", ""
+            for entry in self.context.uow.activity.recent(limit=400):
+                if entry.job_id != job.id:
+                    continue
+                if entry.action.startswith("application."):
+                    outcome = entry.action.split(".", 1)[1]
+                    evidence = entry.detail
+                    break
+            if outcome == "confirmed":
+                outcome = "applied"
+            out.append((job, outcome, evidence))
+        return sorted(out, key=lambda r: (r[1] == "applied", (r[0].company or "").lower()))
 
     def _job(self, raw_id: str) -> str:
         """Render a job detail page."""
