@@ -21,6 +21,7 @@ from rich.table import Table
 from omen_jobs import __version__
 from omen_jobs.browser.driver import BrowserDriver
 from omen_jobs.browser.login import LOGIN_TARGETS, interactive_login
+from omen_jobs.apply import ApplyService
 from omen_jobs.context import AppContext
 from omen_jobs.core.exceptions import OmenError
 from omen_jobs.core.paths import resolve_paths
@@ -477,6 +478,94 @@ async def _run_tailoring(service: Any, jobs: list[Any]) -> list[Any]:
         return results
     finally:
         await service.close()
+
+
+@app.command()
+def apply(
+    job_id: Annotated[int, typer.Option("--job", "-j", help="Job id to apply to.")],
+    open_browser: Annotated[
+        bool, typer.Option("--open/--no-open", help="Open the posting in a browser.")
+    ] = True,
+) -> None:
+    """Stage an application: open the posting with everything prepared.
+
+    Nothing is filled in and nothing is submitted for you. You review the
+    form, attach the resume, and click submit yourself.
+    """
+    context = _load_context()
+
+    job = context.uow.jobs.get(job_id)
+    if job is None:
+        error_console.print(f"[bold red]No job with id {job_id}.[/]")
+        context.close()
+        raise typer.Exit(code=1)
+
+    service = ApplyService(
+        context.uow, context.tracker, context.profile, context.settings
+    )
+
+    try:
+        packet = service.prepare(job)
+    except OmenError as exc:
+        error_console.print(f"[bold red]Cannot apply:[/] {exc}")
+        context.close()
+        raise typer.Exit(code=1) from exc
+
+    console.print(
+        Panel(
+            f"[bold]{job.title}[/]\n{job.company} · {job.location or 'location not stated'}\n\n"
+            f"[dim]{job.url}[/]",
+            title=f"Applying · score {job.ai_score:.0f}" if job.ai_score else "Applying",
+            border_style="cyan",
+        )
+    )
+
+    if packet.resume_path:
+        console.print(f"\n[bold]Resume to attach[/]\n  {packet.resume_path}")
+    for warning in packet.warnings:
+        error_console.print(f"\n[bold yellow]![/] {warning}")
+
+    answers = Table(title="Your answers", header_style="bold cyan", show_lines=False)
+    answers.add_column("Field")
+    answers.add_column("Value")
+    for label, value in packet.answers.items():
+        answers.add_row(label, value)
+    console.print()
+    console.print(answers)
+
+    # The configured mode describes what automation is *permitted* on this
+    # site. No form filling exists yet, so saying "auto_after_review" here
+    # without that caveat would promise something the tool cannot do.
+    mode = context.settings.submit_mode_for(job.site)
+    console.print(
+        f"\n[dim]Form filling is not implemented, so this is assisted "
+        f"regardless of the configured mode for {job.site} ({mode.value}). "
+        "You fill the form and click submit.[/]"
+    )
+
+    if open_browser:
+        import webbrowser
+
+        webbrowser.open(job.url)
+        console.print("\nOpened the posting in your browser.")
+
+    console.print()
+    submitted = typer.confirm("Did you submit the application?", default=False)
+
+    if submitted:
+        service.mark_submitted(packet)
+        remaining = context.tracker.remaining_today() - 1
+        console.print(
+            f"[green]Recorded.[/] {max(0, remaining)} application(s) left in "
+            "today's quota."
+        )
+    else:
+        service.mark_abandoned(packet)
+        console.print(
+            "[dim]Left as a draft, so this job will be offered again.[/]"
+        )
+
+    context.close()
 
 
 @app.command()

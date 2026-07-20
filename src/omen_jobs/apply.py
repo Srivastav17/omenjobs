@@ -1,0 +1,210 @@
+"""Assisted application.
+
+Opens a posting in a real browser with everything the form needs already
+prepared, and records the attempt. It does not fill fields and it does
+not click submit.
+
+That boundary is deliberate. Submitting is irreversible and happens under
+the user's name: a mis-filled field or a wrong resume reaches a real
+employer and cannot be recalled. Automated submission also conflicts with
+several of these sites' terms. So the automation stops at the last safe
+point - everything staged, the browser open, the decision the user's.
+
+The application is recorded before the browser opens, so an interrupted
+run leaves a trace rather than a silent gap in the history.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from omen_jobs.core.exceptions import InterventionReason, InterventionRequired
+from omen_jobs.core.logging import get_logger
+from omen_jobs.models.application import Application, ApplicationStatus, SubmitMode
+from omen_jobs.models.job import Job, JobStatus
+from omen_jobs.storage.unit_of_work import UnitOfWork
+
+log = get_logger(__name__)
+
+
+@dataclass(slots=True)
+class ApplicationPacket:
+    """Everything needed to fill one application by hand.
+
+    Args:
+        job: The posting being applied to.
+        resume_path: The tailored resume to attach.
+        answers: Reusable form answers from the profile.
+        warnings: Review findings the user should see before sending.
+        application: The recorded application row.
+    """
+
+    job: Job
+    resume_path: Path | None
+    answers: dict[str, str] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    application: Application | None = None
+
+
+class ApplyService:
+    """Stages applications and records them.
+
+    Args:
+        uow: Unit of work owning the application repository.
+        tracker: Supplies the daily quota check.
+        profile: The user profile, for reusable answers.
+        settings: Application settings, for the per-site submit mode.
+    """
+
+    def __init__(
+        self, uow: UnitOfWork, tracker: Any, profile: Any, settings: Any
+    ) -> None:
+        self._uow = uow
+        self._tracker = tracker
+        self._profile = profile
+        self._settings = settings
+
+    def prepare(self, job: Job) -> ApplicationPacket:
+        """Stage an application without opening anything.
+
+        Args:
+            job: The posting to apply to.
+
+        Returns:
+            An :class:`ApplicationPacket`.
+
+        Raises:
+            InterventionRequired: If the daily quota is exhausted, or the
+                job has already been applied to. Both are conditions the
+                user should resolve rather than have overridden silently.
+        """
+        if not self._tracker.can_submit_today():
+            raise InterventionRequired(
+                f"Today's application limit of {self._settings.application.max_per_day} "
+                "is used up. This cap exists to keep applications considered "
+                "rather than sprayed.",
+                reason=InterventionReason.DAILY_LIMIT_REACHED,
+                job_id=job.id,
+            )
+
+        existing = self._uow.applications.get_for_job(job.id) if job.id else None
+        if existing is not None and existing.status is ApplicationStatus.SUBMITTED:
+            raise InterventionRequired(
+                f"You have already applied to {job.company} for this role. "
+                "Applying twice reads as carelessness.",
+                reason=InterventionReason.VALIDATION_ERROR,
+                job_id=job.id,
+            )
+
+        resume_path = self._latest_resume(job)
+        warnings: list[str] = []
+        if resume_path is None:
+            warnings.append(
+                "No tailored resume for this job. Run: omen tailor --job "
+                f"{job.id}"
+            )
+        elif not resume_path.exists():
+            warnings.append(f"The recorded resume is missing from disk: {resume_path}")
+
+        application = existing or self._uow.applications.create(
+            Application(
+                job_id=job.id,
+                status=ApplicationStatus.DRAFT,
+                submit_mode=self._settings.submit_mode_for(job.site),
+            )
+        )
+
+        return ApplicationPacket(
+            job=job,
+            resume_path=resume_path,
+            answers=self._answers(),
+            warnings=warnings,
+            application=application,
+        )
+
+    def mark_submitted(self, packet: ApplicationPacket) -> Application:
+        """Record that the user submitted this application.
+
+        Called only after the user confirms they clicked submit. The tool
+        never infers submission from a page state, because a wrong guess
+        here corrupts the quota and the history in both directions.
+
+        Args:
+            packet: The staged packet.
+
+        Returns:
+            The updated application.
+        """
+        application = packet.application
+        assert application is not None
+        application.status = ApplicationStatus.SUBMITTED
+        updated = self._uow.applications.update(application)
+
+        if packet.job.id is not None:
+            self._uow.jobs.update_status(packet.job.id, JobStatus.APPLIED)
+
+        log.info(
+            "apply.submitted",
+            job_id=packet.job.id,
+            company=packet.job.company,
+            application_id=updated.id,
+        )
+        return updated
+
+    def mark_abandoned(self, packet: ApplicationPacket) -> Application:
+        """Record that the user did not submit after all.
+
+        Leaving the row as a draft is what makes a later run offer this
+        job again rather than treating it as done.
+
+        Args:
+            packet: The staged packet.
+
+        Returns:
+            The unchanged application.
+        """
+        assert packet.application is not None
+        log.info("apply.abandoned", job_id=packet.job.id, company=packet.job.company)
+        return packet.application
+
+    def _latest_resume(self, job: Job) -> Path | None:
+        """Return the newest generated resume for a job, if any."""
+        if job.id is None:
+            return None
+        documents = self._uow.documents.list_for_job(job.id)
+        if not documents:
+            return None
+        newest = max(documents, key=lambda doc: doc.version)
+        return Path(newest.path)
+
+    def _answers(self) -> dict[str, str]:
+        """Build the reusable answers most application forms ask for."""
+        personal = self._profile.personal
+        prefs = self._profile.preferences
+        address = personal.address
+
+        answers = {
+            "Full name": personal.full_name,
+            "Email": personal.email,
+            "Phone": personal.phone,
+            "Location": ", ".join(p for p in (address.city, address.country) if p),
+            "LinkedIn": self._profile.links.linkedin,
+            # Stored as a float to allow "2.5 years", but a whole number
+            # must not be pasted into a form as "18.0".
+            "Years of experience": f"{prefs.years_of_experience:g}",
+            "Notice period": f"{prefs.notice_period_days} days",
+            "Work authorisation": prefs.work_authorization,
+            "Needs sponsorship": "Yes" if prefs.requires_visa_sponsorship else "No",
+            "Willing to relocate": "Yes" if prefs.willing_to_relocate else "No",
+        }
+        if prefs.expected_salary:
+            answers["Expected salary"] = f"{prefs.expected_salary:,.0f} {prefs.currency}"
+        if prefs.current_salary:
+            answers["Current salary"] = f"{prefs.current_salary:,.0f} {prefs.currency}"
+
+        return {k: v for k, v in answers.items() if v}
+
+
+__all__ = ["ApplicationPacket", "ApplyService", "SubmitMode"]
