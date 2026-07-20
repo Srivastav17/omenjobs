@@ -116,6 +116,29 @@ class Preferences(BaseModel):
     earliest_start_date: date | None = None
 
 
+class SelfIdentification(BaseModel):
+    """Voluntary demographic answers for EEO sections.
+
+    Every field is blank by default and stays blank unless the user fills
+    it in. These questions are voluntary by law in most jurisdictions, and
+    none of them can be inferred - guessing someone's gender from their
+    name, or their disability status from anything at all, is not a thing
+    this tool will do. Recording them here is opt-in and simply saves
+    re-typing the same answers on every application.
+
+    Values must match the wording the form offers, e.g. "Male", "Female",
+    "Decline to self-identify", "Yes", "No".
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    gender: str = ""
+    lgbtq: str = ""
+    disability: str = ""
+    veteran_status: str = ""
+    ethnicity: str = ""
+
+
 class UserProfile(BaseModel):
     """The complete reusable profile fed to forms and AI prompts."""
 
@@ -123,6 +146,9 @@ class UserProfile(BaseModel):
 
     personal: Personal
     links: Links = Field(default_factory=Links)
+    self_identification: SelfIdentification = Field(
+        default_factory=SelfIdentification
+    )
     education: list[Education] = Field(default_factory=list)
     experience: list[Experience] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)

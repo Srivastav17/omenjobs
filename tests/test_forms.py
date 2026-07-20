@@ -276,3 +276,63 @@ def test_a_page_with_no_form_is_a_blocker() -> None:
     assert plan.blockers
     assert not plan.can_submit
     assert "careers landing page" in plan.blockers[0]
+
+
+# --- Voluntary self-identification ----------------------------------------
+
+
+class FakeSelfId:
+    gender = "Male"
+    lgbtq = "No"
+    disability = "No"
+    veteran_status = ""
+    ethnicity = ""
+
+
+class ProfileWithSelfId(FakeProfile):
+    self_identification = FakeSelfId()
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("I identify as", "gender"),
+        ("Do you consider yourself a member of the LGBTQ+ Community", "lgbtq"),
+        ("Disability/ Disabilities, if any", "disability"),
+        ("If Yes, nature of Disability/ Disabilities", "disability_nature"),
+        ("Veteran status", "veteran_status"),
+    ],
+)
+def test_eeo_questions_are_recognised(label: str, expected: str) -> None:
+    """The voluntary demographic questions map to profile keys."""
+    assert _match_label(label) == expected
+
+
+def test_eeo_answers_come_only_from_what_the_user_recorded() -> None:
+    """These are never inferred.
+
+    Guessing someone's gender from their name, or their disability status
+    from anything at all, is not something this tool does. A blank in the
+    profile stays a blank on the form.
+    """
+    with_data = _profile_answers(ProfileWithSelfId())
+    assert with_data["gender"] == "Male"
+    assert with_data["disability"] == "No"
+    # Unrecorded ones are absent rather than guessed.
+    assert "veteran_status" not in with_data
+    assert "ethnicity" not in with_data
+
+
+def test_a_profile_without_self_id_leaves_those_fields_alone() -> None:
+    """The whole block is optional."""
+    answers = _profile_answers(FakeProfile())
+    assert "gender" not in answers
+    assert "lgbtq" not in answers
+
+
+def test_recorded_eeo_answers_are_planned() -> None:
+    """Once recorded, they fill automatically on later applications."""
+    plan = plan_for(
+        [field("#q1", "I identify as", FieldKind.SELECT)], profile=ProfileWithSelfId()
+    )
+    assert plan.entries[0].value == "Male"

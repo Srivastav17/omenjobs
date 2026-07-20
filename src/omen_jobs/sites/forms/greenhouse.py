@@ -83,6 +83,15 @@ _LABEL_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"current (company|employer)", "current_company"),
     (r"notice period", "notice_period"),
     (r"years? of (relevant )?experience", "years_experience"),
+    # Voluntary EEO questions. Answered only from what the user recorded
+    # in their profile - never inferred. "I identify as" must be matched
+    # before the broader gender pattern or it falls through.
+    (r"lgbtq|lesbian.*gay.*bisexual|transgender", "lgbtq"),
+    (r"nature of disabilit", "disability_nature"),
+    (r"disabilit", "disability"),
+    (r"i identify as|^gender$|gender identity", "gender"),
+    (r"veteran", "veteran_status"),
+    (r"ethnicit|race", "ethnicity"),
 )
 
 
@@ -454,6 +463,14 @@ def _profile_answers(profile: Any) -> dict[str, str]:
         notice = getattr(prefs, "notice_period_days", 0)
         if notice:
             answers["notice_period"] = f"{notice} days"
+
+    # Voluntary EEO answers, only ever what the user recorded themselves.
+    # A blank stays blank: these are optional by law and none of them can
+    # be inferred from anything else in the profile.
+    self_id = getattr(profile, "self_identification", None)
+    if self_id is not None:
+        for key in ("gender", "lgbtq", "disability", "veteran_status", "ethnicity"):
+            answers[key] = str(getattr(self_id, key, "") or "")
 
     return {k: v for k, v in answers.items() if v}
 
