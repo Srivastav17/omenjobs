@@ -122,7 +122,18 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     (r"resume|^cv$|curriculum", "resume"),
     (r"cover\s*letter", "cover_letter"),
     (r"years?\s*(of)?\s*(relevant|total|work)?\s*experience", "years_experience"),
+    # Before notice_period: a field asking for days wants a bare number,
+    # and "30 days" fails its validation.
+    (
+        r"available to join.*\(?in days\)?|join.*in days|days to join"
+        r"|notice period.*\(?in days\)?",
+        "notice_period_days",
+    ),
+    (r"available to join|joining time|earliest.*(join|start)", "notice_period"),
     (r"notice\s*period", "notice_period"),
+    # The country code sits in its own control next to the number, so the
+    # full "+91 …" string never reaches it.
+    (r"country code|dial code|isd", "phone_country_code"),
     # Before current_company: "a non-compete with your previous or current
     # employer" contains "current employer" and would otherwise be
     # answered with the employer's name.
@@ -204,6 +215,29 @@ def match_key(*texts: str) -> str | None:
     return None
 
 
+def _country_code(phone: str) -> str:
+    """Split the dialling code out of a stored phone number.
+
+    Forms increasingly put the code in its own picker beside the number,
+    and Keka rejects the application without it. Only codes that are
+    actually recognised are returned - an unknown number yields nothing
+    rather than a guess, because a wrong dialling code is a phone number
+    that does not reach the candidate.
+
+    Alternatives cover the several ways pickers label the same entry.
+    """
+    known = {
+        "+91": "+91|India (+91)|IN +91|India",
+        "+1": "+1|United States (+1)|US +1",
+        "+44": "+44|United Kingdom (+44)|UK +44",
+    }
+    stripped = phone.replace(" ", "").replace("-", "")
+    for code in sorted(known, key=len, reverse=True):
+        if stripped.startswith(code):
+            return known[code]
+    return ""
+
+
 def profile_answers(profile: Any) -> dict[str, str]:
     """Flatten the profile into every answer the matcher can ask for."""
     personal = getattr(profile, "personal", None)
@@ -225,6 +259,10 @@ def profile_answers(profile: Any) -> dict[str, str]:
         "last_name": " ".join(parts[1:]) if len(parts) > 1 else "",
         "email": str(getattr(personal, "email", "")),
         "phone": str(getattr(personal, "phone", "")),
+        # Split out of the number for forms that ask separately. The
+        # alternatives cover the several ways a picker lists the same
+        # entry; only the first is ever typed into a free-text box.
+        "phone_country_code": _country_code(str(getattr(personal, "phone", ""))),
     }
 
     if address is not None:
@@ -247,6 +285,10 @@ def profile_answers(profile: Any) -> dict[str, str]:
         notice = getattr(prefs, "notice_period_days", 0)
         if notice:
             answers["notice_period"] = f"{notice} days"
+            # Keka asks "Available To Join (in days)" and validates the
+            # box as a number, so "30 days" is rejected. The unit is in
+            # the label; the field wants the bare figure.
+            answers["notice_period_days"] = str(notice)
         currency = getattr(prefs, "currency", "")
         for key, attr in (("expected_salary", "expected_salary"), ("current_salary", "current_salary")):
             value = getattr(prefs, attr, None)

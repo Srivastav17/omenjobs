@@ -67,6 +67,23 @@ def answer_fields(
             )
             continue
 
+        # A CAPTCHA exists to establish that a person is present. The CLI
+        # already refuses them; the extension had no such guard, and the
+        # only reason it never filled one is that no pattern happened to
+        # match. That is luck, not a rule. This makes it a rule.
+        identity = f"{label} {field.get('id', '')} {field.get('name', '')}".lower()
+        if "captcha" in identity or "security code" in identity:
+            results.append(
+                {
+                    "id": field.get("id", ""),
+                    "label": label,
+                    "value": "",
+                    "action": "skip",
+                    "reason": "CAPTCHA - type this one yourself",
+                }
+            )
+            continue
+
         key = match_key(label, str(field.get("id") or ""), str(field.get("name") or ""))
 
         if key is None or key in NEVER_ANSWERED:

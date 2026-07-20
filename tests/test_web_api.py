@@ -71,3 +71,26 @@ class TestNoAlternativesLeak:
     def test_offered_option_still_wins_over_the_first_alternative(self) -> None:
         answer = self._answer("How did you hear about us?", ["Job Boards", "Other"])
         assert answer["value"] == "Job Boards"
+
+
+class TestCaptchaRefused:
+    """A CAPTCHA establishes that a person is present. Answering one
+    defeats its only purpose, so it is never filled however it is worded.
+    """
+
+    import pytest
+
+    @pytest.mark.parametrize(
+        "label",
+        ["Captcha", "Enter the captcha code", "Security code", "CAPTCHA *"],
+    )
+    def test_captcha_is_never_answered(self, label: str) -> None:
+        field = {"id": "1", "label": label}
+        answer = answer_fields([field], profile=None, resume_path="")["answers"][0]
+        assert answer["action"] == "skip"
+        assert not answer["value"]
+
+    def test_captcha_detected_by_field_name_not_just_label(self) -> None:
+        field = {"id": "captcha_input", "label": "Code"}
+        answer = answer_fields([field], profile=None, resume_path="")["answers"][0]
+        assert answer["action"] == "skip"
