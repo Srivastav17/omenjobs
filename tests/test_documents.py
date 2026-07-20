@@ -488,3 +488,38 @@ def test_filenames_survive_awkward_titles() -> None:
     stem = DocumentService._filename_stem(job, 1)
     assert "/" not in stem and "\\" not in stem
     assert stem.startswith("resume-a-b-corp-")
+
+
+# --- Template fidelity ----------------------------------------------------
+
+
+def test_middot_survives_rendering(tmp_path: Path) -> None:
+    """The template's bullet and separator glyph must not be substituted.
+
+    U+00B7 exists in latin-1, so replacing it would swap out the exact
+    character the source template uses.
+    """
+    pypdf = pytest.importorskip("pypdf")
+    out = pdf.render_markdown("# N\n\n## Summary\n\n- One\n- Two\n", tmp_path / "b.pdf")
+    text = "\n".join(p.extract_text() for p in pypdf.PdfReader(str(out)).pages)
+    assert "·" in text
+
+
+def test_credential_entries_split_into_title_and_detail() -> None:
+    """Education and certification lines set as a bold name plus details."""
+    title, detail = pdf._split_titled_entry(
+        "**PGPPro** - Indian School of Business, Hyderabad · July 2021"
+    )
+    assert title == "PGPPro"
+    assert detail.startswith("Indian School of Business")
+
+
+def test_ordinary_bullets_are_not_split() -> None:
+    """A prose bullet keeps its marker rather than becoming a heading."""
+    assert pdf._split_titled_entry("Orchestrate a $100M+ portfolio.") == (None, "")
+
+
+def test_contact_line_is_detected_by_content() -> None:
+    """Centring is decided by what the line contains, not its position."""
+    assert pdf._is_contact_line("Hyderabad · a@b.com · +91 900")
+    assert not pdf._is_contact_line("Led the product roadmap.")

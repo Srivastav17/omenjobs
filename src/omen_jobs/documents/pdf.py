@@ -30,12 +30,15 @@ _MARGIN_BOTTOM = 15.0
 
 # Core PDF fonts have no glyph for these, and a missing glyph renders as
 # nothing at all - a silent hole in the text. Substitution beats loss.
+# "·" (U+00B7) is deliberately absent: it exists in latin-1 and is the
+# bullet and separator the source template uses, so substituting it would
+# replace the very glyph we want.
 _SUBSTITUTIONS = {
     "‘": "'", "’": "'", "“": '"', "”": '"',
     "–": "-", "—": "-", "−": "-", " ": " ",
-    "•": "-", "…": "...", "→": "->",
+    "•": "·", "…": "...", "→": "->",
     "≥": ">=", "≤": "<=", "₹": "Rs ", "€": "EUR ",
-    "£": "GBP ", "™": "(TM)", "®": "(R)", "·": "|",
+    "£": "GBP ", "™": "(TM)", "®": "(R)",
 }
 
 
@@ -121,9 +124,17 @@ def render_markdown(markdown: str, destination: Path) -> Path:
                 new_y="NEXT",
             )
 
-        # --- Section heading: ruled full width ------------------------
+        # --- Section heading: hairline above, solid rule below --------
         elif line.startswith("## "):
-            pdf.ln(3.0)
+            pdf.ln(3.4)
+            # The template brackets each section: a light hairline above
+            # the heading and a solid rule beneath it.
+            y_top = pdf.get_y()
+            pdf.set_draw_color(200, 203, 208)
+            pdf.set_line_width(0.2)
+            pdf.line(_MARGIN_X, y_top, pdf.w - _MARGIN_X, y_top)
+            pdf.ln(1.8)
+
             pdf.set_x(_MARGIN_X)
             pdf.set_font("Times", "B", 12.5)
             pdf.set_text_color(*heading_rgb)
@@ -154,18 +165,38 @@ def render_markdown(markdown: str, destination: Path) -> Path:
                 new_y="NEXT",
             )
 
-        # --- Bullets: hanging indent ----------------------------------
+        # --- Bullets: hanging indent, middot marker -------------------
         elif line.startswith("- "):
-            pdf.set_font("Times", "", 10)
-            pdf.set_text_color(*body_rgb)
-            pdf.cell(4.0, 4.8, "-", new_x="RIGHT", new_y="TOP")
-            pdf.multi_cell(
-                content_width - 4.0,
-                4.8,
-                _strip_markup(line[2:].strip()),
-                new_x="LMARGIN",
-                new_y="NEXT",
-            )
+            content = line[2:].strip()
+            title, detail = _split_titled_entry(content)
+
+            if title is not None:
+                # An entry like "**PGPPro** - Indian School of Business"
+                # is a credential, not a prose bullet. The template sets
+                # those as a bold name with its details beneath, no
+                # marker, which is how education and certifications read.
+                pdf.ln(1.2)
+                pdf.set_x(_MARGIN_X)
+                pdf.set_font("Times", "B", 10.5)
+                pdf.set_text_color(*body_rgb)
+                pdf.multi_cell(content_width, 5.0, title, new_x="LMARGIN", new_y="NEXT")
+                if detail:
+                    pdf.set_x(_MARGIN_X)
+                    pdf.set_font("Times", "", 9.5)
+                    pdf.multi_cell(
+                        content_width, 4.6, detail, new_x="LMARGIN", new_y="NEXT"
+                    )
+            else:
+                pdf.set_font("Times", "", 10)
+                pdf.set_text_color(*body_rgb)
+                pdf.cell(3.4, 4.8, "·", new_x="RIGHT", new_y="TOP")
+                pdf.multi_cell(
+                    content_width - 3.4,
+                    4.8,
+                    _strip_markup(content),
+                    new_x="LMARGIN",
+                    new_y="NEXT",
+                )
 
         # --- Employer + dates, or plain paragraph ---------------------
         else:
@@ -175,10 +206,11 @@ def render_markdown(markdown: str, destination: Path) -> Path:
                 # Two cells rather than a table, so the extracted text
                 # layer stays linear and in reading order.
                 half = content_width / 2
-                pdf.set_font("Times", "B", 10)
                 pdf.set_text_color(*body_rgb)
+                pdf.set_font("Times", "B", 10)
                 pdf.cell(half, 5.0, employer, new_x="RIGHT", new_y="TOP")
-                pdf.set_font("Times", "", 9.5)
+                # Dates are bold in the template too, just a shade smaller.
+                pdf.set_font("Times", "B", 9.5)
                 pdf.cell(half, 5.0, dates, align="R", new_x="LMARGIN", new_y="NEXT")
             else:
                 bold = line.strip().startswith("**")
@@ -211,7 +243,29 @@ def _is_contact_line(line: str) -> bool:
     Detected by content rather than position so a resume without an email
     still renders sensibly instead of centring its first paragraph.
     """
-    return "@" in line and "|" in line
+    return "@" in line and ("·" in line or "|" in line)
+
+
+def _split_titled_entry(content: str) -> tuple[str | None, str]:
+    """Split a credential bullet into its bold name and its details.
+
+    Education and certification entries are written ``**PGPPro** -
+    Indian School of Business · July 2021``. The template renders those
+    as a bold name with its details on the line beneath, rather than as a
+    prose bullet, so they need separating.
+
+    Args:
+        content: The bullet text, without its leading marker.
+
+    Returns:
+        ``(title, detail)``, or ``(None, "")`` for an ordinary bullet.
+    """
+    if not content.startswith("**"):
+        return None, ""
+    match = re.match(r"\*\*(?P<title>.+?)\*\*\s*[-–—·|]?\s*(?P<detail>.*)$", content)
+    if not match:
+        return None, ""
+    return match.group("title").strip(), match.group("detail").strip()
 
 
 def _split_meta(line: str) -> tuple[str | None, str]:
