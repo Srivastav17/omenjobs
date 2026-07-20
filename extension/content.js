@@ -30,7 +30,29 @@ function labelFor(el) {
   const sibling = parent && parent.querySelector(":scope > label, :scope > legend");
   if (sibling) return clean(sibling.innerText);
 
-  return clean(el.getAttribute("aria-label") || el.getAttribute("placeholder") || "");
+  const direct = clean(
+    el.getAttribute("aria-label") || el.getAttribute("placeholder") || ""
+  );
+  if (direct && direct.toLowerCase() !== "select") return direct;
+
+  // Nothing of its own. Some controls are labelled only by the group
+  // they sit in: Keka's country-code picker shows "Select" and lives
+  // under a "Mobile Phone" label, so on its own it was unidentifiable
+  // and stayed empty, which blocked the whole application.
+  //
+  // Bounded to three ancestors. Walking further reaches the heading of
+  // whatever section the field happens to be in, which mislabels
+  // unrelated controls - worse than no label, because a label is what
+  // the server answers from.
+  let node = el.parentElement;
+  for (let depth = 0; node && depth < 3; depth++, node = node.parentElement) {
+    const heading = node.querySelector(":scope > label, :scope > legend");
+    if (heading) {
+      const text = clean(heading.innerText);
+      if (text) return text;
+    }
+  }
+  return direct;
 }
 
 function clean(text) {

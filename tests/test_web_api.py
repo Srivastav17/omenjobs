@@ -94,3 +94,41 @@ class TestCaptchaRefused:
         field = {"id": "captcha_input", "label": "Code"}
         answer = answer_fields([field], profile=None, resume_path="")["answers"][0]
         assert answer["action"] == "skip"
+
+
+class TestPhoneCountryCode:
+    """The picker beside a phone number takes the code, not the number.
+
+    Keka labels the pair "Mobile Phone" and leaves the picker unlabelled,
+    so it matched as the phone field and was handed the whole number.
+    Nothing matched, the field stayed empty, and the form refused to
+    submit with "Country code is required".
+    """
+
+    def _answer(self, label: str, options: list[str]) -> dict:
+        import omen_jobs.web.api as api
+
+        original = api.profile_answers
+        api.profile_answers = lambda _p: {
+            "phone": "+91 98765 43210",
+            "phone_country_code": "+91|India (+91)|IN +91|India",
+        }
+        try:
+            field = {"id": "1", "label": label, "options": options}
+            return api.answer_fields([field], profile=None, resume_path="")["answers"][0]
+        finally:
+            api.profile_answers = original
+
+    def test_picker_gets_the_code(self) -> None:
+        answer = self._answer("Mobile Phone", ["Select", "India (+91)", "United States (+1)"])
+        assert answer["value"] == "India (+91)"
+
+    def test_plain_country_names_also_match(self) -> None:
+        assert self._answer("Mobile Phone", ["India", "Nepal"])["value"] == "India"
+
+    def test_bare_dial_codes_match(self) -> None:
+        assert self._answer("Mobile Phone", ["+91", "+1"])["value"] == "+91"
+
+    def test_text_phone_field_still_gets_the_number(self) -> None:
+        """No options means it is the number box, not the picker."""
+        assert self._answer("Mobile Phone", [])["value"] == "+91 98765 43210"

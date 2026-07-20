@@ -87,6 +87,15 @@ def answer_fields(
 
         key = match_key(label, str(field.get("id") or ""), str(field.get("name") or ""))
 
+        # A phone field that offers a fixed list of choices is the country
+        # code picker sitting beside the number, not the number itself.
+        # Keka labels the pair "Mobile Phone" and leaves the picker
+        # unlabelled, so it was matched as the phone and handed the whole
+        # "+91 98765 43210" - which matches no option, so it stayed empty
+        # and the application would not submit.
+        if key == "phone" and options:
+            key = "phone_country_code"
+
         if key is None or key in NEVER_ANSWERED:
             results.append(
                 {
