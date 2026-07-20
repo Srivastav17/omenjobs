@@ -160,7 +160,9 @@ def config() -> None:
     table.add_row("min score to apply", str(settings.application.min_score_to_apply))
     table.add_row("max applications/day", str(settings.application.max_per_day))
     table.add_row("global submit mode", settings.application.submit_mode.value)
-    table.add_row("AI provider", f"{settings.ai.provider} @ {settings.ai.base_url}")
+    table.add_row(
+        "AI provider", f"{settings.ai.provider} @ {settings.ai.resolved_base_url()}"
+    )
     table.add_row("AI models", str(settings.ai.models.model_dump()))
     table.add_row("browser", f"{settings.browser.engine} (headless={settings.browser.headless})")
     table.add_row("database", str(settings.database_path))
