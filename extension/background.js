@@ -62,7 +62,28 @@ async function announce(payload) {
   return response.json();
 }
 
+async function reportApplied(payload) {
+  const response = await fetch(`${OMEN}/api/applied`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new Error(`applied returned HTTP ${response.status}`);
+  return response.json();
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.action === "omen-applied") {
+    reportApplied({
+      url: message.url,
+      title: message.title,
+      evidence: message.evidence,
+    })
+      .then((r) => sendResponse({ ok: true, ...r }))
+      .catch((e) => sendResponse({ ok: false, error: e.message }));
+    return true;
+  }
+
   if (message?.action === "omen-form-seen") {
     announce({ url: message.url, title: message.title, fields: message.fields })
       .then((r) => sendResponse({ ok: true, ...r }))

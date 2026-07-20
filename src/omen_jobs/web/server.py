@@ -26,6 +26,7 @@ from omen_jobs.core.exceptions import ConfigurationError
 from omen_jobs.core.logging import get_logger
 from omen_jobs.models.analysis import JobAnalysis
 from omen_jobs.models.job import Job, JobStatus
+from omen_jobs.models.records import ActivityLog
 from omen_jobs.storage.unit_of_work import UnitOfWork
 from omen_jobs.web import api, render
 
@@ -196,6 +197,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._record_form()
             return
 
+        if route == "/api/applied":
+            self._record_applied()
+            return
+
         if route != "/api/answer":
             self._send_json({"error": "not found"}, status=404)
             return
@@ -260,6 +265,99 @@ class _Handler(BaseHTTPRequestHandler):
 
         log.info("web.form_seen", url=record["url"], fields=len(record["fields"]))
         self._send_json({"ok": True, "recorded": len(record["fields"])})
+
+    def _record_applied(self) -> None:
+        """Mark a job applied, on evidence from a confirmation page.
+
+        The extension only calls this when the page says the application
+        was received. Nothing here infers submission from a form having
+        been filled: a filled form is not a sent one, and a status of
+        "applied" that is merely likely is worse than no status, because
+        it silently removes the job from the queue.
+
+        A confirmation that cannot be tied to a known job is recorded but
+        applied to nothing - guessing which job it belongs to would put a
+        wrong date against a real application.
+        """
+        import json as _json
+        from datetime import datetime, timezone
+        from urllib.parse import urlparse as _urlparse
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = _json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            self._send_json({"error": f"bad request: {exc}"}, status=400)
+            return
+
+        url = str(payload.get("url", ""))
+        evidence = str(payload.get("evidence", ""))[:200]
+        host = (_urlparse(url).hostname or "").lower().removeprefix("www.")
+
+        job = self._match_job(host, str(payload.get("title", "")))
+        if job is None:
+            log.info("web.applied_unmatched", host=host, evidence=evidence)
+            self._send_json({"ok": True, "matched": False, "reason": "no job matched"})
+            return
+
+        if job.status is JobStatus.APPLIED:
+            self._send_json({"ok": True, "matched": True, "already": True})
+            return
+
+        with self.context.uow.transaction():
+            self.context.uow.jobs.update_status(job.id, JobStatus.APPLIED)
+            self.context.uow.activity.record(
+                ActivityLog(
+                    job_id=job.id,
+                    site=host,
+                    action="application.confirmed",
+                    detail=f"Confirmation page said: {evidence}",
+                    context={"url": url[:400]},
+                )
+            )
+
+        log.info("web.applied", job=job.id, company=job.company, evidence=evidence)
+        self._send_json(
+            {
+                "ok": True,
+                "matched": True,
+                "job": job.id,
+                "company": job.company,
+                "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+        )
+
+    def _match_job(self, host: str, title: str) -> Any:
+        """Find the job a confirmation page belongs to, or None.
+
+        Matched on the host the application was submitted to, then on a
+        company name appearing in the page title. Both are evidence from
+        the page itself; neither is a guess about which job was open.
+        """
+        from urllib.parse import urlparse as _urlparse
+
+        if not host:
+            return None
+
+        candidates = []
+        for status in (JobStatus.QUEUED, JobStatus.ANALYZED, JobStatus.EXTRACTED):
+            candidates.extend(self.context.uow.jobs.list_by_status(status, limit=500))
+
+        for job in candidates:
+            job_host = (_urlparse(job.url or "").hostname or "").lower().removeprefix("www.")
+            if job_host and (job_host == host or job_host.endswith("." + host) or host.endswith("." + job_host)):
+                return job
+
+        # The apply domain often differs from the posting domain - a
+        # LinkedIn posting submits to the employer's own site - so the
+        # company name is checked against both host and title.
+        haystack = f"{host} {title}".lower()
+        for job in candidates:
+            company = (job.company or "").lower()
+            key = "".join(ch for ch in company if ch.isalnum())
+            if len(key) > 3 and key in haystack.replace(" ", "").replace("-", ""):
+                return job
+        return None
 
     def _add_resume_answers(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Ask the model about anything the rules left unanswered.

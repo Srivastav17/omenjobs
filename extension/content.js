@@ -674,6 +674,63 @@ async function announceAndFill() {
  * repeatedly would fight the user's own edits, so work only happens when
  * the set actually changes.
  */
+/**
+ * Phrases a page shows only after an application has been received.
+ *
+ * Deliberately narrow, and all past-tense. "Submit your application" is
+ * an instruction on the form itself; "your application has been
+ * submitted" is a receipt. Matching the former would mark a job applied
+ * the moment its form opened, which removes it from the queue without
+ * anything having been sent.
+ */
+const CONFIRMATIONS = [
+  /thank you for (applying|your application|your interest)/i,
+  /your application (has been|was) (successfully )?(submitted|received|sent)/i,
+  /application (successfully )?(submitted|received|complete)/i,
+  /we('| ha)ve received your application/i,
+  /(application|candidate) (id|reference|number)\s*[:#]/i,
+  /you have (successfully )?applied/i,
+];
+
+/**
+ * Tell the server an application was confirmed, once per page.
+ *
+ * Only the page's own words count. Nothing infers submission from a form
+ * having been filled - a filled form is not a sent one, and a status of
+ * "applied" that is merely likely is worse than none, because it removes
+ * the job from the queue silently.
+ */
+async function checkForConfirmation() {
+  if (window.__omenConfirmed) return;
+
+  const text = clean(document.body?.innerText || "").slice(0, 6000);
+  const hit = CONFIRMATIONS.map((re) => text.match(re)).find(Boolean);
+  if (!hit) return;
+
+  // A page still showing a fillable form is not a confirmation page,
+  // whatever else it says.
+  if (document.querySelectorAll("input:not([type=hidden]), textarea").length > 3) {
+    return;
+  }
+
+  window.__omenConfirmed = true;
+  try {
+    const reply = await chrome.runtime.sendMessage({
+      action: "omen-applied",
+      url: location.href,
+      title: document.title,
+      evidence: hit[0].slice(0, 160),
+    });
+    console.info(
+      reply?.matched
+        ? `OMEN marked ${reply.company} as applied - "${hit[0]}"`
+        : `OMEN saw a confirmation but matched no known job: "${hit[0]}"`
+    );
+  } catch {
+    // Nothing to do here; the status stays as it was, which is correct.
+  }
+}
+
 function watchForForms() {
   let signature = "";
   let timer = null;
@@ -681,6 +738,11 @@ function watchForForms() {
 
   const check = async () => {
     if (busy) return;
+
+    // Checked before filling: a confirmation page is the end of an
+    // application, not another form to complete.
+    await checkForConfirmation();
+
     const fields = scan();
     const next = fields.map((f) => `${f.label}|${f.type}`).join("~");
     if (!next || next === signature) return;
