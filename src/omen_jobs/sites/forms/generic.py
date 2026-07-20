@@ -124,8 +124,13 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     (r"notice\s*period", "notice_period"),
     (r"current (company|employer|organisation|organization)", "current_company"),
     (r"current (title|role|designation|position)", "current_title"),
-    (r"expected (ctc|salary|compensation)", "expected_salary"),
-    (r"current (ctc|salary|compensation)", "current_salary"),
+    # Words intervene in practice: "expected total annual compensation",
+    # "desired base salary". Requiring adjacency missed all of them.
+    (
+        r"(expected|desired|requested)\b[\w\s]{0,24}?\b(ctc|salary|compensation|pay)",
+        "expected_salary",
+    ),
+    (r"current\b[\w\s]{0,20}?\b(ctc|salary|compensation)", "current_salary"),
     (r"willing to relocate|open to relocat", "willing_to_relocate"),
     # Screening
     (
