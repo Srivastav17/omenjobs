@@ -244,7 +244,14 @@ function scan() {
   if (!fields.some((f) => f.type === "file")) {
     const zone = [...document.querySelectorAll("div, section")].find((node) => {
       const text = clean(node.innerText).toLowerCase();
-      if (!/drop file|drag and drop|drop your (resume|cv)|select file/.test(text)) {
+      // "Upload Resume" is a button, not a drop zone, but the region
+      // around it is still what the page listens to. Phenom offers only
+      // that button, so matching drop-zone wording alone found nothing.
+      if (
+        !/drop file|drag and drop|drop your (resume|cv)|select file|upload resume|upload your (resume|cv)|upload either/.test(
+          text
+        )
+      ) {
         return false;
       }
       // The innermost matching element, not the page wrapper that
@@ -439,16 +446,39 @@ async function attachResume(el) {
       el.dispatchEvent(new Event("change", { bubbles: true }));
     }
 
-    // Drag-and-drop zones listen for a drop rather than a change, so
-    // send one at the surrounding widget too.
-    const zone =
-      el.tagName.toLowerCase() === "input"
-        ? el.closest("[class*=drop], [class*=upload], form") || el.parentElement
-        : el;
-    if (zone) {
-      zone.dispatchEvent(
+    // Upload widgets listen in different places: some for change on the
+    // input, some for drop on a wrapper, some for drop on a region that
+    // is not an ancestor of the input at all. Phenom's is a button whose
+    // handler ignores a programmatic change entirely.
+    //
+    // The drop is therefore sent at several plausible targets. Extra
+    // drops on elements that ignore them are harmless; missing the one
+    // that listens means no resume, which is the failure being fixed.
+    const targets = new Set();
+    if (el.tagName.toLowerCase() === "input") {
+      const wrapper = el.closest("[class*=drop], [class*=upload], [class*=file], form");
+      if (wrapper) targets.add(wrapper);
+      if (el.parentElement) targets.add(el.parentElement);
+    } else {
+      targets.add(el);
+    }
+    for (const node of document.querySelectorAll(
+      "[class*=dropzone], [class*=drop-zone], [class*=upload], [data-automation-id*=file]"
+    )) {
+      if (node.getBoundingClientRect().height > 20) targets.add(node);
+    }
+
+    for (const node of targets) {
+      node.dispatchEvent(
         new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer })
       );
+    }
+
+    // Verified rather than assumed: an input whose files did not stick
+    // means the page rejected the assignment, and reporting success
+    // there is how a resume goes missing without anyone noticing.
+    if (el.tagName.toLowerCase() === "input" && el.files && el.files.length === 0) {
+      return { ok: false, reason: "the page did not accept the file - attach it yourself" };
     }
     return { ok: true, reason: "" };
   } catch (error) {
