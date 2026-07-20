@@ -1,0 +1,417 @@
+"""Generic application form filling.
+
+Works on any form by reading each field's visible label, placeholder,
+name, and aria-label, then matching that text against the profile. Sites
+with their own hand-built forms - Okta, most large companies who host
+postings themselves - have none of Greenhouse's stable ids, so an
+id-based adapter fills almost nothing on them.
+
+The matching is deliberately conservative. A field whose label does not
+map to a fact the user has recorded is left blank and reported, because a
+plausible-looking guess on a real application is worse than an empty box
+the user notices and fills.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from omen_jobs.core.logging import get_logger
+from omen_jobs.sites.forms.base import FieldKind, FillPlan, FormField, PlannedEntry
+
+if TYPE_CHECKING:  # pragma: no cover
+    from playwright.async_api import Page
+
+log = get_logger(__name__)
+
+# Reads every identifying attribute, not just the label: hand-built forms
+# frequently label by placeholder or aria-label alone.
+DISCOVER_JS = """
+() => {
+  const out = [];
+  document.querySelectorAll('input, select, textarea').forEach(el => {
+    if (el.type === 'hidden') return;
+    if (el.offsetParent === null && el.type !== 'file') return;
+    let label = '';
+    if (el.id) {
+      const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (l) label = l.innerText;
+    }
+    if (!label && el.closest('label')) label = el.closest('label').innerText;
+    if (!label) {
+      const wrap = el.closest('div, fieldset, li');
+      const heading = wrap ? wrap.querySelector('label, legend, .label, [class*=label]') : null;
+      if (heading) label = heading.innerText;
+    }
+    label = (label || '').replace(/\\s+/g, ' ').replace(/\\*\\s*$/, '').trim();
+    out.push({
+      tag: el.tagName.toLowerCase(),
+      type: el.type || '',
+      id: el.id || '',
+      name: el.name || '',
+      role: el.getAttribute('role') || '',
+      placeholder: el.getAttribute('placeholder') || '',
+      aria: el.getAttribute('aria-label') || '',
+      required: !!(el.required || el.getAttribute('aria-required') === 'true'),
+      label: label,
+      options: el.tagName.toLowerCase() === 'select'
+        ? [...el.options].map(o => o.text.trim()) : []
+    });
+  });
+  return out;
+}
+"""
+
+# Ordered: the first pattern that matches wins, so the specific ones come
+# before the general. "First name" must beat a bare "name", and "nature of
+# disability" must beat "disability".
+PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"first\s*name|given\s*name|^fname", "first_name"),
+    (r"last\s*name|family\s*name|surname|^lname", "last_name"),
+    (r"full\s*name|^name$|your name", "full_name"),
+    (r"e-?mail", "email"),
+    (r"phone|mobile|contact number", "phone"),
+    (r"linked\s*in", "linkedin"),
+    (r"git\s*hub", "github"),
+    (r"\bwebsite\b|portfolio|personal site|blog", "portfolio"),
+    (r"^city$|current city|city of residence", "city"),
+    (r"^country$|country of residence", "country"),
+    (r"location|where are you based", "location"),
+    (r"resume|^cv$|curriculum", "resume"),
+    (r"cover\s*letter", "cover_letter"),
+    (r"years?\s*(of)?\s*(relevant|total|work)?\s*experience", "years_experience"),
+    (r"notice\s*period", "notice_period"),
+    (r"current (company|employer|organisation|organization)", "current_company"),
+    (r"current (title|role|designation|position)", "current_title"),
+    (r"expected (ctc|salary|compensation)", "expected_salary"),
+    (r"current (ctc|salary|compensation)", "current_salary"),
+    (r"willing to relocate|open to relocat", "willing_to_relocate"),
+    # Screening
+    (r"legally authori[sz]ed|authori[sz]ed to work|work authori", "legally_authorized"),
+    (r"sponsorship|require.*visa|visa.*require", "requires_sponsorship"),
+    (r"family member|personal relationship|relative.*employ|know anyone", "related_to_employee"),
+    (r"previously (employed|worked)|former employee|have you (ever )?been employed|worked (for|at) (us|the company)", "previously_employed"),
+    (r"non-?compete", "non_compete"),
+    (r"how did you hear|referral source|where did you find", "how_did_you_hear"),
+    # Voluntary EEO. Specific first.
+    (r"lgbtq|lesbian.*gay.*bisexual|transgender", "lgbtq"),
+    (r"nature of disabilit", "disability_nature"),
+    (r"disabilit", "disability"),
+    (r"i identify as|gender identity|^gender", "gender"),
+    (r"veteran", "veteran_status"),
+    (r"ethnicit|^race|racial", "ethnicity"),
+    (r"acknowledge|i agree|i consent|consent to", "acknowledgement"),
+)
+
+
+def match_key(*texts: str) -> str | None:
+    """Map a field's identifying text to a profile key.
+
+    Args:
+        texts: Label, placeholder, aria-label, and name, in that order of
+            preference.
+
+    Returns:
+        The profile key, or ``None`` when nothing matches confidently.
+    """
+    for text in texts:
+        lowered = (text or "").lower().strip()
+        if not lowered:
+            continue
+        for pattern, key in PATTERNS:
+            if re.search(pattern, lowered):
+                return key
+    return None
+
+
+def profile_answers(profile: Any) -> dict[str, str]:
+    """Flatten the profile into every answer the matcher can ask for."""
+    personal = getattr(profile, "personal", None)
+    if personal is None:
+        return {}
+
+    links = getattr(profile, "links", None)
+    prefs = getattr(profile, "preferences", None)
+    address = getattr(personal, "address", None)
+    self_id = getattr(profile, "self_identification", None)
+    screening = getattr(profile, "screening", None)
+
+    full_name = str(getattr(personal, "full_name", "")).strip()
+    parts = full_name.split()
+
+    answers: dict[str, str] = {
+        "full_name": full_name,
+        "first_name": parts[0] if parts else "",
+        "last_name": " ".join(parts[1:]) if len(parts) > 1 else "",
+        "email": str(getattr(personal, "email", "")),
+        "phone": str(getattr(personal, "phone", "")),
+    }
+
+    if address is not None:
+        city = str(getattr(address, "city", ""))
+        country = str(getattr(address, "country", ""))
+        answers["city"] = city
+        answers["country"] = country
+        answers["location"] = ", ".join(p for p in (city, country) if p)
+
+    if links is not None:
+        answers["linkedin"] = str(getattr(links, "linkedin", ""))
+        answers["github"] = str(getattr(links, "github", ""))
+        answers["portfolio"] = str(getattr(links, "portfolio", ""))
+
+    if prefs is not None:
+        years = getattr(prefs, "years_of_experience", 0)
+        if years:
+            answers["years_experience"] = f"{years:g}"
+        notice = getattr(prefs, "notice_period_days", 0)
+        if notice:
+            answers["notice_period"] = f"{notice} days"
+        currency = getattr(prefs, "currency", "")
+        for key, attr in (("expected_salary", "expected_salary"), ("current_salary", "current_salary")):
+            value = getattr(prefs, attr, None)
+            if value:
+                answers[key] = f"{value:,.0f} {currency}".strip()
+        answers["willing_to_relocate"] = (
+            "Yes" if getattr(prefs, "willing_to_relocate", False) else "No"
+        )
+
+    for source, keys in (
+        (self_id, ("gender", "lgbtq", "disability", "veteran_status", "ethnicity")),
+        (
+            screening,
+            (
+                "legally_authorized",
+                "requires_sponsorship",
+                "related_to_employee",
+                "previously_employed",
+                "non_compete",
+                "acknowledgement",
+                "how_did_you_hear",
+                "current_company",
+                "current_title",
+            ),
+        ),
+    ):
+        if source is not None:
+            for key in keys:
+                answers[key] = str(getattr(source, key, "") or "")
+
+    return {k: v for k, v in answers.items() if v}
+
+
+class GenericForm:
+    """Fills any application form by matching field labels."""
+
+    slug = "generic"
+
+    async def discover(self, target: Any) -> list[FormField]:
+        """Enumerate fillable fields on a page or frame."""
+        raw: list[dict[str, Any]] = await target.evaluate(DISCOVER_JS)
+        fields: list[FormField] = []
+        for entry in raw:
+            selector = _selector_for(entry)
+            if selector is None:
+                continue
+            fields.append(
+                FormField(
+                    selector=selector,
+                    label=_best_label(entry),
+                    kind=_kind_for(entry),
+                    required=bool(entry.get("required")),
+                    options=[str(o) for o in entry.get("options") or []],
+                )
+            )
+        return fields
+
+    def plan(
+        self,
+        fields: list[FormField],
+        *,
+        profile: Any,
+        resume_path: Path | None,
+        captcha_present: bool = False,
+    ) -> FillPlan:
+        """Decide what to enter and what to leave for the user."""
+        plan = FillPlan()
+        if not fields:
+            plan.blockers.append(
+                "No application form was found on this page. It is probably a "
+                "careers landing page rather than the posting itself."
+            )
+            return plan
+
+        answers = profile_answers(profile)
+        resume_attached = False
+        seen_selectors: set[str] = set()
+
+        for field in fields:
+            # Hidden duplicates of the same input appear on forms that
+            # render a mobile and a desktop variant; filling both is
+            # harmless but reports doubled counts and confuses the review.
+            if field.selector in seen_selectors:
+                continue
+            seen_selectors.add(field.selector)
+            if "recaptcha" in field.selector.lower() or "captcha" in field.label.lower():
+                continue
+
+            key = match_key(field.label, field.selector, field.options and "" or "")
+
+            if key == "resume":
+                # Only a real file input gets a path. Forms often offer
+                # "Upload / Paste" as alternatives, and typing a Windows
+                # path into the paste textarea would put "C:\Users\..."
+                # where the resume text belongs.
+                usable = (
+                    field.kind is FieldKind.FILE
+                    and resume_path is not None
+                    and resume_path.exists()
+                    and not resume_attached
+                )
+                if usable:
+                    plan.entries.append(
+                        PlannedEntry(field, str(resume_path), source="tailored resume")
+                    )
+                    resume_attached = True
+                else:
+                    plan.unmapped.append(field)
+                continue
+
+            if key == "cover_letter":
+                plan.unmapped.append(field)
+                continue
+
+            value = answers.get(key or "")
+            if not value:
+                plan.unmapped.append(field)
+                continue
+
+            # For a fixed set of choices, only fill when the recorded
+            # answer actually appears among them. Forcing "Yes" into a
+            # dropdown offering "I am authorized" would silently fail or,
+            # worse, select something else.
+            if field.options:
+                chosen = _closest_option(field.options, value)
+                if chosen is None:
+                    plan.unmapped.append(field)
+                    continue
+                value = chosen
+
+            plan.entries.append(PlannedEntry(field, value))
+
+        if captcha_present:
+            plan.blockers.append(
+                "This form has a CAPTCHA. This tool does not solve them, so you "
+                "complete the check and submit in the open browser."
+            )
+
+        log.info(
+            "form.planned",
+            site=self.slug,
+            fill=len(plan.entries),
+            unmapped=len(plan.unmapped),
+            required_unmapped=len(plan.required_unmapped),
+        )
+        return plan
+
+    async def apply_plan(self, target: Any, plan: FillPlan) -> list[str]:
+        """Enter the planned values."""
+        failures: list[str] = []
+        for entry in plan.entries:
+            try:
+                locator = target.locator(entry.field.selector).first
+                kind = entry.field.kind
+                if kind is FieldKind.FILE:
+                    await locator.set_input_files(entry.value)
+                elif kind is FieldKind.SELECT:
+                    await locator.select_option(label=entry.value)
+                elif kind is FieldKind.CHECKBOX:
+                    if entry.value.lower() in {"yes", "true", "1", "i acknowledge"}:
+                        await locator.check()
+                else:
+                    await locator.fill(entry.value)
+            except Exception as exc:
+                failures.append(
+                    f"{entry.field.label or entry.field.selector}: {type(exc).__name__}"
+                )
+                log.warning(
+                    "form.fill_failed", selector=entry.field.selector, error=str(exc)
+                )
+        return failures
+
+
+def _selector_for(entry: dict[str, Any]) -> str | None:
+    """Build a stable selector, preferring id then name."""
+    element_id = str(entry.get("id") or "").strip()
+    if element_id:
+        return f"#{_css_escape(element_id)}"
+    name = str(entry.get("name") or "").strip()
+    if name:
+        tag = str(entry.get("tag") or "input")
+        return f'{tag}[name="{name}"]'
+    return None
+
+
+def _css_escape(value: str) -> str:
+    """Escape a CSS identifier well enough for an id selector."""
+    return re.sub(r"([^a-zA-Z0-9_-])", r"\\\1", value)
+
+
+def _best_label(entry: dict[str, Any]) -> str:
+    """Return the most human-readable identifier for a field."""
+    for key in ("label", "aria", "placeholder", "name"):
+        value = str(entry.get(key) or "").strip()
+        if value:
+            return value
+    return str(entry.get("id") or "")
+
+
+def _kind_for(entry: dict[str, Any]) -> FieldKind:
+    """Classify a discovered element."""
+    tag = str(entry.get("tag") or "")
+    input_type = str(entry.get("type") or "").lower()
+
+    if str(entry.get("role") or "").lower() == "combobox":
+        return FieldKind.COMBOBOX
+    if tag == "select":
+        return FieldKind.SELECT
+    if tag == "textarea":
+        return FieldKind.TEXTAREA
+    return {
+        "file": FieldKind.FILE,
+        "email": FieldKind.EMAIL,
+        "tel": FieldKind.PHONE,
+        "checkbox": FieldKind.CHECKBOX,
+        "radio": FieldKind.CHECKBOX,
+        "text": FieldKind.TEXT,
+        "url": FieldKind.TEXT,
+        "number": FieldKind.TEXT,
+    }.get(input_type, FieldKind.UNKNOWN)
+
+
+def _closest_option(options: list[str], value: str) -> str | None:
+    """Find the option a recorded answer corresponds to.
+
+    Exact match first, then a prefix match so "Yes" finds "Yes, I am
+    authorized". Anything looser is refused - picking the nearest-looking
+    option on a legal attestation is not a guess worth making.
+    """
+    def norm(text: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+    target = norm(value)
+    if not target:
+        return None
+
+    for option in options:
+        if norm(option) == target:
+            return option
+    for option in options:
+        normalised = norm(option)
+        if normalised.startswith(target + " ") or normalised == target:
+            return option
+    return None
+
+
+__all__ = ["DISCOVER_JS", "PATTERNS", "GenericForm", "match_key", "profile_answers"]

@@ -30,6 +30,7 @@ from omen_jobs.core.logging import get_logger
 from omen_jobs.models.application import Application, ApplicationStatus, SubmitMode
 from omen_jobs.models.job import Job, JobStatus
 from omen_jobs.sites.forms import FORM_ADAPTERS
+from omen_jobs.sites.forms.generic import GenericForm
 from omen_jobs.sites.forms.base import FillPlan
 from omen_jobs.storage.unit_of_work import UnitOfWork
 
@@ -237,14 +238,12 @@ class ApplyService:
         Raises:
             SiteError: If the site has no form adapter.
         """
-        adapter_class = FORM_ADAPTERS.get(packet.job.site)
-        if adapter_class is None:
-            raise SiteError(
-                f"No form automation for {packet.job.site}. Apply manually with "
-                "omen apply --job <id>.",
-                site=packet.job.site,
-            )
-        adapter = adapter_class()
+        # The site adapter knows that site's stable ids; the generic one
+        # matches any form by label. Whichever finds more fields wins,
+        # because a company hosting its own hand-built form has none of
+        # the ids the site adapter looks for.
+        adapter = (FORM_ADAPTERS.get(packet.job.site) or GenericForm)()
+        fallback = GenericForm()
 
         await driver.start(headless=False)
         try:
@@ -266,7 +265,17 @@ class ApplyService:
                 await adapter.reveal_form(target)
 
             fields = await adapter.discover(target)
-            captcha = await adapter.has_captcha(page)
+            generic_fields = await fallback.discover(target)
+            if len(generic_fields) > len(fields):
+                log.info(
+                    "form.using_generic",
+                    site=packet.job.site,
+                    site_fields=len(fields),
+                    generic_fields=len(generic_fields),
+                )
+                adapter, fields = fallback, generic_fields
+
+            captcha = await _detect_captcha(page, adapter)
             plan = adapter.plan(
                 fields,
                 profile=self._profile,
@@ -353,6 +362,27 @@ class ApplyService:
             answers["Current salary"] = f"{prefs.current_salary:,.0f} {prefs.currency}"
 
         return {k: v for k, v in answers.items() if v}
+
+
+async def _detect_captcha(page: Any, adapter: Any) -> bool:
+    """Ask the adapter about CAPTCHAs, falling back to a page scan.
+
+    The generic adapter has no site knowledge, so the check has to work
+    without it. A page that cannot be inspected is assumed guarded:
+    wrongly claiming a CAPTCHA costs one manual submit, wrongly claiming
+    none could mean a silent failure.
+    """
+    if hasattr(adapter, "has_captcha"):
+        return await adapter.has_captcha(page)
+    try:
+        return bool(
+            await page.evaluate(
+                "() => !!document.querySelector('[id^=g-recaptcha], .g-recaptcha, "
+                "iframe[src*=recaptcha], iframe[src*=hcaptcha], .h-captcha')"
+            )
+        )
+    except Exception:
+        return True
 
 
 __all__ = ["ApplicationPacket", "ApplyService", "FillOutcome", "SubmitMode"]

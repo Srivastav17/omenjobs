@@ -116,6 +116,32 @@ class Preferences(BaseModel):
     earliest_start_date: date | None = None
 
 
+class Screening(BaseModel):
+    """Standard yes/no screening answers forms ask on every application.
+
+    Recorded once so they stop being retyped. Every value is a plain
+    string because forms word their options differently ("Yes", "yes",
+    "I am authorized"); the filler matches against whatever options the
+    form actually offers.
+
+    A blank is left blank rather than assumed - "have you been convicted
+    of a crime" defaulting to anything is not a default this tool gets to
+    pick.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    legally_authorized: str = ""      # authorised to work in the country
+    requires_sponsorship: str = ""    # now or in future
+    related_to_employee: str = ""     # family/personal relationship at the company
+    previously_employed: str = ""     # worked there before
+    non_compete: str = ""             # bound by a non-compete
+    acknowledgement: str = ""         # generic consent/acknowledge checkbox
+    how_did_you_hear: str = ""
+    current_company: str = ""
+    current_title: str = ""
+
+
 class SelfIdentification(BaseModel):
     """Voluntary demographic answers for EEO sections.
 
@@ -149,6 +175,7 @@ class UserProfile(BaseModel):
     self_identification: SelfIdentification = Field(
         default_factory=SelfIdentification
     )
+    screening: Screening = Field(default_factory=Screening)
     education: list[Education] = Field(default_factory=list)
     experience: list[Experience] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)

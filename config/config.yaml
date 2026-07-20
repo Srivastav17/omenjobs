@@ -38,7 +38,7 @@ search:
 
 application:
   # Hard cap on submissions per calendar day, across all sites.
-  max_per_day: 10
+  max_per_day: 30
   # Jobs scoring below this are never queued for application.
   min_score_to_apply: 70
   # Global default. Per-site values in `sites` override this.
