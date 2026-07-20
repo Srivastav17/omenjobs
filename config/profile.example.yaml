@@ -1,0 +1,58 @@
+# OMEN Jobs - user profile
+#
+# Copy to `config/profile.yaml` and fill in. This file feeds every
+# application form field and every AI prompt, so accuracy matters more
+# than completeness. `config/profile.yaml` is gitignored.
+
+personal:
+  full_name: "Tejas Srivastav"
+  email: "you@example.com"
+  phone: "+91 90000 00000"
+  address:
+    line1: ""
+    city: "Bengaluru"
+    state: "Karnataka"
+    postal_code: ""
+    country: "India"
+
+links:
+  linkedin: "https://www.linkedin.com/in/your-handle"
+  github: "https://github.com/your-handle"
+  portfolio: ""
+
+education:
+  - institution: ""
+    degree: ""
+    field_of_study: ""
+    start_year: 2018
+    end_year: 2022
+    grade: ""
+
+experience:
+  - company: ""
+    title: ""
+    location: ""
+    start_date: "2022-07"
+    end_date: null        # null means current
+    is_current: true
+    highlights:
+      - ""
+
+skills:
+  - "Python"
+  - "SQL"
+
+# Answers reused across application forms.
+preferences:
+  notice_period_days: 30
+  current_salary: null       # annual, in `currency`
+  expected_salary: null
+  currency: "INR"
+  preferred_locations:
+    - "Bengaluru"
+    - "Remote"
+  willing_to_relocate: true
+  work_authorization: "Indian citizen - no sponsorship required"
+  requires_visa_sponsorship: false
+  years_of_experience: 3
+  earliest_start_date: null

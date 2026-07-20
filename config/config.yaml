@@ -1,0 +1,106 @@
+# OMEN Jobs - main configuration
+#
+# Every value here can be overridden by an environment variable using the
+# OMEN_ prefix and __ as the nesting delimiter, e.g.
+#   OMEN_BROWSER__HEADLESS=true
+#   OMEN_AI__MODELS__ANALYSIS=qwen3:4b
+
+search:
+  keywords:
+    - "Python Developer"
+    - "Backend Engineer"
+  locations:
+    - "Bengaluru"
+    - "Remote"
+  experience_years: 3
+  min_salary: 0
+  currency: "INR"
+  # Any of: remote, hybrid, onsite
+  work_modes: ["remote", "hybrid", "onsite"]
+  preferred_companies: []
+  blocked_companies: []
+  posted_within_days: 30
+  max_results_per_site: 50
+
+application:
+  # Hard cap on submissions per calendar day, across all sites.
+  max_per_day: 10
+  # Jobs scoring below this are never queued for application.
+  min_score_to_apply: 70
+  # Global default. Per-site values in `sites` override this.
+  #   assisted           -> we fill the form, YOU click submit
+  #   auto_after_review  -> we fill the form, you approve in the CLI, we submit
+  submit_mode: "auto_after_review"
+  # Always show a diff/preview before anything is submitted.
+  pause_before_submit: true
+
+sites:
+  # Phase 1 targets: clean forms, public job APIs, no anti-automation.
+  greenhouse:
+    enabled: true
+    submit_mode: "auto_after_review"
+  lever:
+    enabled: true
+    submit_mode: "auto_after_review"
+  ashby:
+    enabled: true
+    submit_mode: "auto_after_review"
+  # Big boards: discovery works well; submission is assisted by default
+  # because automated submission conflicts with their terms of service.
+  linkedin:
+    enabled: false
+    submit_mode: "assisted"
+  indeed:
+    enabled: false
+    submit_mode: "assisted"
+  naukri:
+    enabled: false
+    submit_mode: "assisted"
+
+ai:
+  # openai -> job descriptions and resume content are sent to OpenAI's API.
+  # ollama -> everything stays on this machine, but needs a local server.
+  provider: "openai"
+  # Empty means the provider default (https://api.openai.com/v1).
+  # For ollama, set http://localhost:11434
+  base_url: ""
+  # The key is a secret and never lives here. Put it in .env:
+  #   OMEN_AI__API_KEY=sk-...
+  # Tiered routing. Triage runs over every scraped job, so it dominates
+  # cost; analysis and generation only run on jobs that survive triage.
+  models:
+    triage: "gpt-4o-mini"      # cheap filtering, classification
+    analysis: "gpt-4o-mini"    # resume/JD matching and scoring
+    generation: "gpt-4o-mini"  # resume bullets, cover letters
+  temperature: 0.2
+  # Ollama only: unload the model quickly so Chromium and Ollama do not
+  # fight for RAM. Ignored by the openai provider.
+  keep_alive: "60s"
+  request_timeout_seconds: 180
+  max_retries: 3
+  # Reject any generated resume claim not traceable to the master resume.
+  enforce_no_fabrication: true
+
+browser:
+  engine: "chromium"          # chromium | firefox | webkit
+  headless: false
+  slow_mo_ms: 0
+  default_timeout_ms: 30000
+  navigation_timeout_ms: 60000
+  # Persistent profile keeps you logged in between runs.
+  user_data_dir: "data/browser-profile"
+  screenshot_on_error: true
+  max_retries: 3
+  retry_backoff_seconds: 2.0
+
+documents:
+  master_resume: "config/resume.md"
+  output_dir: "data/generated"
+
+database:
+  path: "data/omen.db"
+
+logging:
+  level: "INFO"
+  console: true
+  file: "data/logs/omen.jsonl"

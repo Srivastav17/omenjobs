@@ -1,0 +1,134 @@
+"""Application context - the composition root.
+
+One place assembles settings, logging, storage, and services. Everything
+else receives what it needs rather than constructing it, which is what
+keeps the layers independently testable.
+"""
+
+from __future__ import annotations
+
+from functools import cached_property
+from pathlib import Path
+
+from omen_jobs.config.profile import UserProfile, load_profile
+from omen_jobs.config.settings import Settings, load_settings
+from omen_jobs.core.logging import configure_logging, get_logger
+from omen_jobs.core.paths import ProjectPaths, resolve_paths
+from omen_jobs.storage.unit_of_work import UnitOfWork
+from omen_jobs.tracker.dashboard import TrackerService
+
+log = get_logger(__name__)
+
+
+class AppContext:
+    """Wires the application together and owns shared resources.
+
+    Args:
+        settings: Loaded settings.
+        paths: Resolved filesystem layout.
+        uow: Unit of work. Constructed lazily from settings when omitted,
+            which is the injection seam tests use.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        paths: ProjectPaths,
+        uow: UnitOfWork | None = None,
+    ) -> None:
+        self._settings = settings
+        self._paths = paths
+        self._uow = uow
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        root: Path | None = None,
+        config_file: Path | None = None,
+        setup_logging: bool = True,
+    ) -> AppContext:
+        """Build a fully initialised context.
+
+        Creates runtime directories, loads and validates configuration, and
+        configures logging.
+
+        Args:
+            root: Project root. Auto-discovered when omitted.
+            config_file: Explicit config YAML path.
+            setup_logging: Whether to configure logging sinks.
+
+        Returns:
+            A ready :class:`AppContext`.
+
+        Raises:
+            ConfigurationError: If configuration is missing or invalid.
+        """
+        paths = resolve_paths(root)
+        paths.ensure()
+        settings = load_settings(root=root, config_file=config_file)
+
+        if setup_logging:
+            configure_logging(
+                level=settings.logging.level,
+                log_file=settings.log_file_path,
+                console=settings.logging.console,
+            )
+            log.debug("context.created", root=str(paths.root))
+
+        return cls(settings=settings, paths=paths)
+
+    @property
+    def settings(self) -> Settings:
+        """The validated application settings."""
+        return self._settings
+
+    @property
+    def paths(self) -> ProjectPaths:
+        """The resolved filesystem layout."""
+        return self._paths
+
+    @cached_property
+    def uow(self) -> UnitOfWork:
+        """The unit of work, opening and migrating the database on first use."""
+        if self._uow is not None:
+            return self._uow
+        return UnitOfWork.from_path(self._settings.database_path, migrate=True)
+
+    @cached_property
+    def tracker(self) -> TrackerService:
+        """The tracker service, configured with the current limits."""
+        return TrackerService(
+            self.uow,
+            daily_limit=self._settings.application.max_per_day,
+            high_match_threshold=self._settings.application.min_score_to_apply,
+        )
+
+    @cached_property
+    def profile(self) -> UserProfile:
+        """The user profile, loaded on first access.
+
+        Raises:
+            ConfigurationError: If ``config/profile.yaml`` is missing or invalid.
+        """
+        return load_profile(root=self._paths.root)
+
+    def has_profile(self) -> bool:
+        """Whether a user profile file exists, without validating it."""
+        return (self._paths.config_dir / "profile.yaml").is_file()
+
+    def close(self) -> None:
+        """Release owned resources."""
+        if "uow" in self.__dict__:
+            self.uow.close()
+
+    def __enter__(self) -> AppContext:
+        """Enter a context manager."""
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        """Exit the context manager, releasing resources."""
+        self.close()
+
+
+__all__ = ["AppContext"]
