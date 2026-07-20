@@ -12,11 +12,13 @@ from pathlib import Path
 
 from omen_jobs.ai.analyzer import JobAnalyzer
 from omen_jobs.ai.client import AIClient
+from omen_jobs.ai.tailor import ResumeTailor
 from omen_jobs.analysis import AnalysisService
 from omen_jobs.browser.session import SessionStore
 from omen_jobs.config.profile import UserProfile, load_profile
 from omen_jobs.config.settings import Settings, load_settings
 from omen_jobs.core.exceptions import ConfigurationError
+from omen_jobs.documents.service import DocumentService
 from omen_jobs.core.logging import configure_logging, get_logger
 from omen_jobs.core.paths import ProjectPaths, resolve_paths
 from omen_jobs.search import SearchService
@@ -181,6 +183,37 @@ class AppContext:
                 if threshold is not None
                 else self._settings.application.min_score_to_apply
             ),
+        )
+
+    def document_service(self) -> DocumentService:
+        """Build the tailored-resume generator.
+
+        Returns:
+            A :class:`DocumentService`. The caller owns the underlying
+            client and should close it when finished.
+
+        Raises:
+            ConfigurationError: If the resume or profile is unusable. Both
+                are required: a tailored resume needs source material and
+                a name to put at the top.
+        """
+        resume = self.master_resume()
+        if not self.has_profile():
+            raise ConfigurationError(
+                "A user profile is required to tailor resumes. Copy "
+                "config/profile.example.yaml to config/profile.yaml and fill it in."
+            )
+        client = AIClient.from_settings(self._settings.ai)
+        return DocumentService(
+            self.uow,
+            ResumeTailor(
+                client,
+                model=self._settings.ai.models.generation,
+                master_resume=resume,
+            ),
+            master_resume=resume,
+            profile=self.profile,
+            output_dir=self._settings.generated_dir,
         )
 
     @cached_property

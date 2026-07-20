@@ -252,12 +252,15 @@ def dashboard(
     return page("OMEN Jobs", body)
 
 
-def job_detail(job: Job, analysis: JobAnalysis | None) -> str:
+def job_detail(
+    job: Job, analysis: JobAnalysis | None, documents: list[Any] | None = None
+) -> str:
     """Render the detail page for one job.
 
     Args:
         job: The job.
         analysis: Its latest analysis, if scored.
+        documents: Generated documents for this job, newest first.
 
     Returns:
         A complete HTML document.
@@ -319,6 +322,30 @@ def job_detail(job: Job, analysis: JobAnalysis | None) -> str:
             + "</div>"
         )
 
+    docs_block = ""
+    if documents:
+        rows = []
+        for doc in documents:
+            path = getattr(doc, "path", None)
+            missing = "" if (path and path.exists()) else " <span class='chip'>file missing</span>"
+            rows.append(
+                f"<li>v{_e(doc.version)} &mdash; <code>{_e(path.name if path else '?')}</code>"
+                f"{missing}</li>"
+            )
+        docs_block = (
+            "<div class='detail'><h4>Tailored resumes</h4>"
+            f"<ul style='margin:8px 0 0;padding-left:18px'>{''.join(rows)}</ul>"
+            "<p class='t-meta' style='margin-top:12px'>"
+            "Versions are never overwritten, so the exact file sent to a company "
+            "stays recoverable.</p></div>"
+        )
+    elif analysis is not None:
+        docs_block = (
+            "<div class='detail'><h4>Tailored resumes</h4>"
+            "<p class='t-meta' style='margin-top:8px'>None yet &mdash; run "
+            "<code>omen tailor --job {}</code>.</p></div>".format(job.id)
+        )
+
     jd = (
         f"<div class='detail'><h4>Job description</h4>"
         f"<div class='jd'>{_e(job.description)}</div></div>"
@@ -326,7 +353,7 @@ def job_detail(job: Job, analysis: JobAnalysis | None) -> str:
         else ""
     )
 
-    return page(f"{job.title} - OMEN Jobs", head + verdict_block + jd)
+    return page(f"{job.title} - OMEN Jobs", head + verdict_block + docs_block + jd)
 
 
 __all__ = ["dashboard", "job_detail", "page"]

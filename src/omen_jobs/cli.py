@@ -24,6 +24,7 @@ from omen_jobs.browser.login import LOGIN_TARGETS, interactive_login
 from omen_jobs.context import AppContext
 from omen_jobs.core.exceptions import OmenError
 from omen_jobs.core.paths import resolve_paths
+from omen_jobs.models.job import JobStatus
 from omen_jobs.search import SearchReport, SearchService
 from omen_jobs.sites.base import SearchCriteria
 from omen_jobs.sites.registry import (
@@ -343,6 +344,107 @@ def _verdict_markup(verdict: str) -> str:
         "stretch": "[yellow]stretch[/]",
         "skip": "[dim]skip[/]",
     }.get(verdict, verdict)
+
+
+@app.command()
+def tailor(
+    job_id: Annotated[
+        int | None,
+        typer.Option("--job", "-j", help="Tailor for one specific job id."),
+    ] = None,
+    limit: Annotated[
+        int, typer.Option("--limit", "-n", help="Maximum resumes to generate.")
+    ] = 5,
+) -> None:
+    """Generate a resume tailored to each recommended job."""
+    context = _load_context()
+
+    try:
+        service = context.document_service()
+    except OmenError as exc:
+        error_console.print(f"[bold red]Cannot tailor:[/] {exc}")
+        context.close()
+        raise typer.Exit(code=1) from exc
+
+    if job_id is not None:
+        job = context.uow.jobs.get(job_id)
+        if job is None:
+            error_console.print(f"[bold red]No job with id {job_id}.[/]")
+            context.close()
+            raise typer.Exit(code=1)
+        jobs = [job]
+    else:
+        jobs = context.uow.jobs.list_by_status(JobStatus.QUEUED, limit=limit)
+
+    if not jobs:
+        threshold = context.settings.application.min_score_to_apply
+        console.print(
+            f"[yellow]No queued jobs.[/] Only jobs scoring {threshold:.0f}+ are "
+            "queued. Run [bold]omen analyze[/] first, or target one directly with "
+            "[bold]omen tailor --job <id>[/]."
+        )
+        context.close()
+        return
+
+    console.print(
+        f"Tailoring [bold]{len(jobs)}[/] resume(s) with "
+        f"[bold]{context.settings.ai.models.generation}[/] ..."
+    )
+
+    try:
+        results = asyncio.run(_run_tailoring(service, jobs))
+    except OmenError as exc:
+        error_console.print(f"[bold red]Tailoring failed:[/] {exc}")
+        context.close()
+        raise typer.Exit(code=1) from exc
+
+    table = Table(title="Generated resumes", header_style="bold cyan")
+    table.add_column("Job")
+    table.add_column("Company")
+    table.add_column("v", justify="right")
+    table.add_column("Checks")
+    table.add_column("File")
+
+    flagged = 0
+    for result in results:
+        if result.is_clean:
+            checks = "[green]clean[/]"
+        else:
+            flagged += 1
+            checks = f"[red]{len(result.report.problems)} flagged[/]"
+        target = result.pdf_path or result.markdown_path
+        table.add_row(
+            result.job.title[:34],
+            result.job.company[:16],
+            str(result.record.version),
+            checks,
+            target.name,
+        )
+    console.print(table)
+
+    if flagged:
+        error_console.print(
+            f"\n[bold yellow]{flagged} resume(s) contain claims not traceable to "
+            "your master resume.[/] Review before sending:"
+        )
+        for result in results:
+            for problem in result.report.problems:
+                error_console.print(f"  [dim]{result.job.company}:[/] {problem}")
+
+    console.print(f"\nWritten to [bold]{context.settings.generated_dir}[/]")
+    console.print("Run [bold]omen ui[/] to review them alongside each posting.")
+    context.close()
+
+
+async def _run_tailoring(service: Any, jobs: list[Any]) -> list[Any]:
+    """Generate resumes sequentially, releasing the client afterwards."""
+    try:
+        results = []
+        for job in jobs:
+            results.append(await service.generate(job))
+        return results
+    finally:
+        await service._tailor._client.close()
 
 
 @app.command()

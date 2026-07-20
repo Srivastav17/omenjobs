@@ -19,10 +19,15 @@ tracking, and CLI.
 searchable through their public JSON APIs; the browser layer and persisted
 social logins are built and ready for the sites that need them.
 
-**Not built yet** — the AI layer (scoring, resume tailoring) and
-application submission. `ai.*` config is validated but nothing calls it.
-LinkedIn, Indeed, and Naukri discovery is stubbed out pending their
-browser adapters.
+**Phase 3 complete** — AI scoring. Jobs are scored against your resume
+with reasoning, and `omen ui` serves a local dashboard.
+
+**Phase 4 complete** — resume tailoring. Per-job resumes are generated,
+checked for fabrication, and rendered to ATS-readable PDF.
+
+**Not built yet** — application submission. Nothing fills a form or
+submits anything. LinkedIn, Indeed, and Naukri discovery is also stubbed
+out pending their browser adapters.
 
 ## Setup
 
@@ -49,6 +54,9 @@ Put your master resume at `config/resume.md` (or point
 | `omen init` | Create directories, migrate the database, check setup |
 | `omen status` | Dashboard: jobs, applications, quota |
 | `omen search` | Search enabled sites and store what they return |
+| `omen analyze` | Score stored jobs against your resume |
+| `omen tailor` | Generate a tailored resume per recommended job |
+| `omen ui` | Serve the dashboard at http://127.0.0.1:8787 |
 | `omen sites` | List site plugins and what each one can do |
 | `omen config` | Show effective configuration after all overrides |
 | `omen auth login <site>` | Sign in by hand once; save the session |
@@ -82,6 +90,34 @@ that 404s is logged and skipped rather than failing the run.
 
 With no boards configured, these sites have nothing to search — which is
 why a fresh `omen search` returns zero until you add some.
+
+## Resume tailoring
+
+```powershell
+omen tailor                  # every queued job
+omen tailor --job 3          # one specific job
+```
+
+Each run writes a markdown and a PDF to `data/generated/`, named for the
+company and role so the file is recognisable when you attach it.
+
+**Nothing is invented.** The model may drop irrelevant bullets, reorder
+them, and reword them in the posting's vocabulary — but every claim must
+trace back to `config/resume.md`. That is enforced twice: the prompt
+forbids it, and then `documents/guard.py` checks the output independently,
+because a prompt is a request and this is the part with consequences.
+
+The guard verifies that every figure in the tailored resume appears in
+your master, and that employers, titles, and dates survive unchanged. A
+resume that fails is still written but flagged, with each problem listed —
+hiding the evidence would be worse than showing it.
+
+**Versions are never overwritten.** Regenerating produces `-v2`, so the
+exact file you sent a company in March is still recoverable in June.
+
+The PDF is single-column with a real text layer. ATS parsers extract text,
+and the things that make a resume look designed — columns, text boxes,
+tables, graphics — are exactly what turn that extraction into garbage.
 
 ## Logging into LinkedIn, Indeed, and Naukri
 

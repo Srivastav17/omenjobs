@@ -114,7 +114,14 @@ class _Handler(BaseHTTPRequestHandler):
         job = self.context.uow.jobs.get(job_id)
         if job is None:
             return render.page("Not found", "<h1>No such job</h1><a href='/'>Back</a>")
-        return render.job_detail(job, self.context.uow.analyses.latest_for_job(job_id))
+        documents = sorted(
+            self.context.uow.documents.list_for_job(job_id),
+            key=lambda doc: doc.version,
+            reverse=True,
+        )
+        return render.job_detail(
+            job, self.context.uow.analyses.latest_for_job(job_id), documents
+        )
 
     def _send_html(self, body: str, *, status: int = 200) -> None:
         """Write an HTML response."""

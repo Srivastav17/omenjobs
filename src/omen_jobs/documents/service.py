@@ -1,0 +1,178 @@
+"""Document generation.
+
+Turns a job into a tailored resume on disk: the model rewrites, the guard
+verifies, the renderer writes markdown and PDF, and the repository
+records a new version.
+
+Nothing is ever overwritten. Each regeneration is a new version, because
+the question "what exactly did I send this company in March" has to stay
+answerable when they call in June.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from omen_jobs.ai.tailor import ResumeTailor, TailoredResume
+from omen_jobs.config.profile import UserProfile
+from omen_jobs.core.logging import get_logger
+from omen_jobs.documents import guard, pdf
+from omen_jobs.models.document import Document, DocumentType
+from omen_jobs.models.job import Job
+from omen_jobs.storage.unit_of_work import UnitOfWork
+
+log = get_logger(__name__)
+
+
+@dataclass(slots=True)
+class GeneratedResume:
+    """One tailored resume and everything known about it.
+
+    Args:
+        job: The job it was tailored for.
+        tailored: The structured tailoring result.
+        record: The stored :class:`Document` row.
+        markdown_path: Where the markdown was written.
+        pdf_path: Where the PDF was written, if rendering succeeded.
+        report: What the fabrication guard found.
+    """
+
+    job: Job
+    tailored: TailoredResume
+    record: Document
+    markdown_path: Path
+    pdf_path: Path | None
+    report: guard.GuardReport
+
+    @property
+    def is_clean(self) -> bool:
+        """Whether the guard found nothing to flag."""
+        return self.report.is_clean
+
+
+class DocumentService:
+    """Generates and stores tailored resumes.
+
+    Args:
+        uow: Unit of work owning the document repository.
+        tailor: The configured resume tailor.
+        master_resume: The master resume, as markdown.
+        profile: The user profile, for the name and contact line.
+        output_dir: Directory generated files are written under.
+    """
+
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        tailor: ResumeTailor,
+        *,
+        master_resume: str,
+        profile: UserProfile,
+        output_dir: Path,
+    ) -> None:
+        self._uow = uow
+        self._tailor = tailor
+        self._master = master_resume
+        self._profile = profile
+        self._output_dir = output_dir
+
+    async def generate(self, job: Job) -> GeneratedResume:
+        """Tailor, verify, render, and store a resume for one job.
+
+        A resume that fails the fabrication guard is still written, but
+        flagged. Deleting it would hide the evidence; the caller is
+        expected to surface the problems and let the user decide.
+
+        Args:
+            job: The target posting.
+
+        Returns:
+            A :class:`GeneratedResume`.
+
+        Raises:
+            AIError: If tailoring fails.
+            OmenError: If the files cannot be written.
+        """
+        tailored = await self._tailor.tailor(job)
+        report = guard.check(self._master, tailored)
+
+        markdown = tailored.to_markdown(
+            name=self._profile.personal.full_name,
+            contact=self._contact_line(),
+        )
+
+        version = self._uow.documents.next_version(job.id, DocumentType.RESUME)
+        stem = self._filename_stem(job, version)
+
+        markdown_path = self._output_dir / f"{stem}.md"
+        markdown_path.parent.mkdir(parents=True, exist_ok=True)
+        markdown_path.write_text(markdown, encoding="utf-8")
+
+        pdf_path: Path | None = self._output_dir / f"{stem}.pdf"
+        try:
+            pdf.render_markdown(markdown, pdf_path)  # type: ignore[arg-type]
+        except Exception as exc:
+            # The markdown is the real artefact; a PDF failure should not
+            # discard a good tailoring result.
+            log.warning("documents.pdf_failed", job_id=job.id, error=str(exc))
+            pdf_path = None
+
+        record = self._uow.documents.create(
+            Document(
+                job_id=job.id,
+                document_type=DocumentType.RESUME,
+                version=version,
+                path=pdf_path or markdown_path,
+                content_hash=Document.hash_content(markdown),
+                model_name=tailored.model_name,
+                source_hash=Document.hash_content(self._master),
+            )
+        )
+
+        log.info(
+            "documents.generated",
+            job_id=job.id,
+            version=version,
+            clean=report.is_clean,
+            problems=len(report.problems),
+        )
+
+        return GeneratedResume(
+            job=job,
+            tailored=tailored,
+            record=record,
+            markdown_path=markdown_path,
+            pdf_path=pdf_path,
+            report=report,
+        )
+
+    def _contact_line(self) -> str:
+        """Build the one-line contact header."""
+        personal = self._profile.personal
+        parts = [
+            f"{personal.address.city}, {personal.address.country}".strip(", "),
+            personal.email,
+            personal.phone,
+        ]
+        link = self._profile.links.linkedin
+        if link:
+            parts.append(link.replace("https://www.", "").replace("https://", ""))
+        return " · ".join(p for p in parts if p)
+
+    @staticmethod
+    def _filename_stem(job: Job, version: int) -> str:
+        """Build a filesystem-safe, human-readable filename stem.
+
+        Named for the company and role rather than a job id, because the
+        person attaching this to an email needs to recognise it.
+        """
+        def slug(value: str, limit: int) -> str:
+            cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", value).strip("-").lower()
+            return cleaned[:limit].strip("-") or "role"
+
+        return f"resume-{slug(job.company, 24)}-{slug(job.title, 40)}-v{version}"
+
+
+__all__ = ["DocumentService", "GeneratedResume"]
