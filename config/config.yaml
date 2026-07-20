@@ -123,8 +123,11 @@ sites:
       - openai
   # Big boards: discovery works well; submission is assisted by default
   # because automated submission conflicts with their terms of service.
+  # LinkedIn has a real search index, so no board list is needed. Uses
+  # the public guest endpoints - the ones served to signed-out visitors -
+  # rather than your logged-in session, so your account is not involved.
   linkedin:
-    enabled: false
+    enabled: true
     submit_mode: "assisted"
   indeed:
     enabled: false

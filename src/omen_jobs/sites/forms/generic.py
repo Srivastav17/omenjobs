@@ -507,20 +507,27 @@ async def fill_combobox(target: Any, locator: Any, value: str) -> None:
 
 
 def _selector_for(entry: dict[str, Any]) -> str | None:
-    """Build a stable selector, preferring id then name."""
+    """Build a stable selector, preferring id then name.
+
+    Always an attribute selector, never "#id". Greenhouse gives its
+    demographic questions purely numeric ids like ``4017901003``, and
+    ``#4017901003`` is invalid CSS - the click fails with a SyntaxError
+    and the field is silently left empty. ``[id="..."]`` is valid for any
+    id a form can produce.
+    """
     element_id = str(entry.get("id") or "").strip()
     if element_id:
-        return f"#{_css_escape(element_id)}"
+        return f'[id="{_attr_escape(element_id)}"]'
     name = str(entry.get("name") or "").strip()
     if name:
         tag = str(entry.get("tag") or "input")
-        return f'{tag}[name="{name}"]'
+        return f'{tag}[name="{_attr_escape(name)}"]'
     return None
 
 
-def _css_escape(value: str) -> str:
-    """Escape a CSS identifier well enough for an id selector."""
-    return re.sub(r"([^a-zA-Z0-9_-])", r"\\\1", value)
+def _attr_escape(value: str) -> str:
+    """Escape quotes and backslashes for use inside an attribute selector."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def _best_label(entry: dict[str, Any]) -> str:

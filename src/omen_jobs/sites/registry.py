@@ -14,6 +14,7 @@ from omen_jobs.core.logging import get_logger
 from omen_jobs.sites.ashby import AshbyPlugin
 from omen_jobs.sites.base import SitePlugin
 from omen_jobs.sites.greenhouse import GreenhousePlugin
+from omen_jobs.sites.linkedin import LinkedInPlugin
 from omen_jobs.sites.lever import LeverPlugin
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -26,12 +27,12 @@ PLUGINS: dict[str, type[SitePlugin]] = {
     GreenhousePlugin.slug: GreenhousePlugin,
     LeverPlugin.slug: LeverPlugin,
     AshbyPlugin.slug: AshbyPlugin,
+    LinkedInPlugin.slug: LinkedInPlugin,
 }
 
 #: Sites configurable today but not yet implemented. Named explicitly so
 #: enabling one produces a straight answer instead of "unknown site".
 PLANNED: dict[str, str] = {
-    "linkedin": "discovery needs the browser layer and a saved login session",
     "indeed": "discovery needs the browser layer and a saved login session",
     "naukri": "discovery needs the browser layer and a saved login session",
 }
