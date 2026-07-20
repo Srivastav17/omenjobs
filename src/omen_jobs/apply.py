@@ -16,6 +16,8 @@ run leaves a trace rather than a silent gap in the history.
 
 from __future__ import annotations
 
+import inspect
+
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -335,8 +337,13 @@ class ApplyService:
 
             # Blocks with the browser open. Everything from here - the
             # CAPTCHA, the remaining questions, the submit button - is
-            # the user's.
-            wait_for_user()
+            # the user's. An async callback is awaited and handed the
+            # page, which lets a caller watch for the confirmation and
+            # stop waiting the moment the application lands.
+            if inspect.iscoroutinefunction(wait_for_user):
+                await wait_for_user(page)
+            else:
+                wait_for_user()
 
             # Read the page the user was left on. Greenhouse and most ATS
             # replace the form with a confirmation, so this is real
@@ -487,6 +494,38 @@ class Confirmation:
         return "no confirmation found, and the form is gone - unclear"
 
 
+async def watch_for_confirmation(
+    page: Any, *, timeout_seconds: float = 1800, poll_seconds: float = 4
+) -> Confirmation:
+    """Wait until the page shows a confirmation, or the timeout expires.
+
+    Lets a caller keep the browser open exactly as long as it is useful:
+    the window closes the moment the application lands rather than
+    sitting for the full timeout.
+
+    Args:
+        page: The page the user is working in.
+        timeout_seconds: How long to keep waiting.
+        poll_seconds: Gap between checks.
+
+    Returns:
+        The last :class:`Confirmation` read.
+    """
+    import asyncio
+
+    elapsed = 0.0
+    result = Confirmation(url=getattr(page, "url", "") or "")
+    while elapsed < timeout_seconds:
+        result = await _read_confirmation(page)
+        if result.confirmed:
+            log.info("apply.confirmation_seen", matched=result.matched)
+            return result
+        await asyncio.sleep(poll_seconds)
+        elapsed += poll_seconds
+    log.info("apply.wait_expired", seconds=timeout_seconds)
+    return result
+
+
 async def _read_confirmation(page: Any) -> Confirmation:
     """Look for evidence that the application was submitted.
 
@@ -545,5 +584,6 @@ __all__ = [
     "ApplyService",
     "Confirmation",
     "FillOutcome",
+    "watch_for_confirmation",
     "SubmitMode",
 ]
