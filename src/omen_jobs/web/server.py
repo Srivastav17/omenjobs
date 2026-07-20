@@ -11,6 +11,7 @@ rather than the default.
 
 from __future__ import annotations
 
+import json
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,7 +22,7 @@ from omen_jobs.core.logging import get_logger
 from omen_jobs.models.analysis import JobAnalysis
 from omen_jobs.models.job import Job, JobStatus
 from omen_jobs.storage.unit_of_work import UnitOfWork
-from omen_jobs.web import render
+from omen_jobs.web import api, render
 
 if TYPE_CHECKING:  # pragma: no cover
     from omen_jobs.context import AppContext
@@ -73,6 +74,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_html(self._dashboard())
             elif path.startswith("/job/"):
                 self._send_html(self._job(path.rsplit("/", 1)[-1]))
+            elif path == "/api/answer":
+                self._send_json({"error": "use POST"}, status=405)
+            elif path == "/api/health":
+                self._send_json({"ok": True, "service": "omen"})
             elif path == "/favicon.ico":
                 self.send_response(204)
                 self.end_headers()
@@ -128,6 +133,56 @@ class _Handler(BaseHTTPRequestHandler):
         return render.job_detail(
             job, self.context.uow.analyses.latest_for_job(job_id), documents
         )
+
+    def do_POST(self) -> None:  # noqa: N802 - name fixed by the base class
+        """Answer a batch of form fields for the browser extension."""
+        if urlparse(self.path).path.rstrip("/") != "/api/answer":
+            self._send_json({"error": "not found"}, status=404)
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            fields = api.parse_request(self.rfile.read(length))
+            resume = self._latest_resume_path()
+            payload = api.answer_fields(
+                fields, profile=self.context.profile, resume_path=resume
+            )
+        except Exception as exc:
+            log.exception("web.api_failed")
+            self._send_json({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+            return
+
+        self._send_json(payload)
+
+    def _latest_resume_path(self) -> str:
+        """Return the newest generated resume, or "" if none exists."""
+        generated = self.context.settings.generated_dir
+        pdfs = sorted(
+            generated.glob("*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True
+        ) if generated.is_dir() else []
+        return str(pdfs[0]) if pdfs else ""
+
+    def do_OPTIONS(self) -> None:  # noqa: N802 - name fixed by the base class
+        """Answer the browser's CORS preflight."""
+        self.send_response(204)
+        self._cors()
+        self.end_headers()
+
+    def _cors(self) -> None:
+        """Allow the extension, which runs on the employer's origin."""
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def _send_json(self, payload: dict[str, Any], *, status: int = 200) -> None:
+        """Write a JSON response."""
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self._cors()
+        self.end_headers()
+        self.wfile.write(body)
 
     def _send_html(self, body: str, *, status: int = 200) -> None:
         """Write an HTML response."""

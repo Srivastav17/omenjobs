@@ -1,0 +1,173 @@
+"""Answer API for the browser extension.
+
+The extension runs inside the user's own logged-in browser, so it reaches
+forms this project cannot: Workday, iCIMS, Greenhouse behind a candidate
+account, anything requiring a sign-in. It sends the labels it found; this
+answers them.
+
+All the judgement stays here rather than in the extension. The extension
+is a pair of hands - it scans and types - and every decision about what a
+field means and whether it can be answered honestly is made by the same
+code that runs the CLI. That means one place to fix a mis-mapping, and no
+second implementation of the rule that a question with no recorded answer
+is left blank.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from omen_jobs.core.logging import get_logger
+from omen_jobs.sites.forms.generic import match_key, profile_answers
+
+log = get_logger(__name__)
+
+# Keys the extension must never receive a value for, however the form
+# words the question. These are the user's to answer.
+NEVER_ANSWERED = frozenset({"criminal_record", "cover_letter"})
+
+
+def answer_fields(
+    fields: list[dict[str, Any]],
+    *,
+    profile: Any,
+    resume_path: str = "",
+) -> dict[str, Any]:
+    """Answer a batch of form fields sent by the extension.
+
+    Args:
+        fields: Mappings with ``label``, and optionally ``options``,
+            ``type``, ``id``, and ``required``.
+        profile: The user profile.
+        resume_path: Absolute path to the resume, for file inputs.
+
+    Returns:
+        A payload with one entry per field: the value to enter, or a
+        reason it was left alone.
+    """
+    answers = profile_answers(profile)
+    results: list[dict[str, Any]] = []
+
+    for field in fields:
+        label = str(field.get("label") or "").strip()
+        options = [str(o) for o in (field.get("options") or [])]
+        field_type = str(field.get("type") or "").lower()
+
+        if field_type == "file":
+            results.append(
+                {
+                    "id": field.get("id", ""),
+                    "label": label,
+                    "value": "",
+                    "action": "attach_resume" if resume_path else "skip",
+                    "reason": "" if resume_path else "no tailored resume available",
+                    "path": resume_path,
+                }
+            )
+            continue
+
+        key = match_key(label, str(field.get("id") or ""), str(field.get("name") or ""))
+
+        if key is None or key in NEVER_ANSWERED:
+            results.append(
+                {
+                    "id": field.get("id", ""),
+                    "label": label,
+                    "value": "",
+                    "action": "skip",
+                    "reason": (
+                        "this question is yours to answer"
+                        if key in NEVER_ANSWERED
+                        else "no recorded answer for this question"
+                    ),
+                }
+            )
+            continue
+
+        value = answers.get(key, "")
+        if not value:
+            results.append(
+                {
+                    "id": field.get("id", ""),
+                    "label": label,
+                    "value": "",
+                    "action": "skip",
+                    "reason": f"nothing recorded for {key}",
+                }
+            )
+            continue
+
+        # For a fixed list, only offer a value the form actually has.
+        # The extension cannot select something that is not there, and
+        # guessing the nearest option is how wrong answers get submitted.
+        chosen = value
+        if options:
+            chosen = _match_option(options, value)
+            if not chosen:
+                results.append(
+                    {
+                        "id": field.get("id", ""),
+                        "label": label,
+                        "value": "",
+                        "action": "skip",
+                        "reason": f"recorded answer is not among the options offered",
+                    }
+                )
+                continue
+
+        results.append(
+            {
+                "id": field.get("id", ""),
+                "label": label,
+                "value": chosen,
+                "action": "fill",
+                "reason": "",
+                "key": key,
+            }
+        )
+
+    filled = sum(1 for r in results if r["action"] in ("fill", "attach_resume"))
+    log.info("api.answered", fields=len(fields), filled=filled)
+    return {"answers": results, "filled": filled, "total": len(fields)}
+
+
+def _match_option(options: list[str], value: str) -> str:
+    """Return the offered option matching a recorded answer, or ""."""
+    import re
+
+    def norm(text: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+    for candidate in [part.strip() for part in value.split("|") if part.strip()]:
+        target = norm(candidate)
+        if not target:
+            continue
+        for option in options:
+            if norm(option) == target:
+                return option
+        for option in options:
+            if norm(option).startswith(target + " "):
+                return option
+    return ""
+
+
+def parse_request(body: bytes) -> list[dict[str, Any]]:
+    """Read the extension's request body.
+
+    Args:
+        body: Raw request bytes.
+
+    Returns:
+        The field list, empty if the body is unusable.
+    """
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        log.warning("api.bad_request", error=str(exc))
+        return []
+    fields = payload.get("fields")
+    return [f for f in fields if isinstance(f, dict)] if isinstance(fields, list) else []
+
+
+__all__ = ["NEVER_ANSWERED", "answer_fields", "parse_request"]

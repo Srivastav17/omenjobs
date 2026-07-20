@@ -143,3 +143,94 @@ def test_messages_parse_newest_first() -> None:
     ]
     codes = parse_messages(messages)
     assert codes[0].code == "NEW67890"
+
+
+# --- Extension answer API -------------------------------------------------
+
+from omen_jobs.web.api import answer_fields, parse_request  # noqa: E402
+
+
+class _Addr:
+    city, country, state = "Hyderabad", "India", "Telangana"
+
+
+class _Personal:
+    full_name, email, phone = "Gaurav Srivastava", "g@example.com", "+91600"
+    address = _Addr()
+
+
+class _Links:
+    linkedin, github, portfolio = "https://li/in/g", "", ""
+
+
+class _Screening:
+    legally_authorized = "Yes"
+    criminal_record = ""
+    how_did_you_hear = "LinkedIn|Other"
+    requires_sponsorship = related_to_employee = previously_employed = ""
+    non_compete = acknowledgement = open_to_hybrid = open_to_onsite = ""
+    work_status = current_company = current_title = ""
+
+
+class _Profile:
+    personal, links, screening = _Personal(), _Links(), _Screening()
+
+
+def api_answer(fields, resume=""):
+    return answer_fields(fields, profile=_Profile(), resume_path=resume)
+
+
+def test_known_fields_are_answered() -> None:
+    """The extension gets values for fields the profile covers."""
+    out = api_answer([{"id": "1", "label": "First Name", "type": "text"}])
+    assert out["answers"][0]["action"] == "fill"
+    assert out["answers"][0]["value"] == "Gaurav"
+
+
+def test_unknown_fields_are_skipped_with_a_reason() -> None:
+    """A skipped field must say why, or it is silently left blank."""
+    out = api_answer([{"id": "1", "label": "Describe your philosophy", "type": "textarea"}])
+    answer = out["answers"][0]
+    assert answer["action"] == "skip"
+    assert answer["reason"]
+
+
+def test_the_criminal_record_question_is_never_answered() -> None:
+    """Recorded or not, this one goes to the user."""
+    out = api_answer(
+        [{"id": "1", "label": "Have you been convicted of a crime?",
+          "type": "select", "options": ["Yes", "No"]}]
+    )
+    assert out["answers"][0]["action"] == "skip"
+    assert "yours to answer" in out["answers"][0]["reason"]
+
+
+def test_an_answer_absent_from_the_options_is_skipped() -> None:
+    """The extension cannot select what the form does not offer."""
+    out = api_answer(
+        [{"id": "1", "label": "How did you hear about this posting?",
+          "type": "select", "options": ["Carrier pigeon"]}]
+    )
+    assert out["answers"][0]["action"] == "skip"
+
+
+def test_alternatives_match_whichever_option_exists() -> None:
+    """One recorded answer covers differently-worded forms."""
+    out = api_answer(
+        [{"id": "1", "label": "How did you hear about this posting?",
+          "type": "select", "options": ["Other", "Newspaper"]}]
+    )
+    assert out["answers"][0]["value"] == "Other"
+
+
+def test_a_file_input_reports_the_resume_path() -> None:
+    """Scripts cannot set a file input, so the path is handed back."""
+    out = api_answer([{"id": "1", "label": "Resume", "type": "file"}], resume="C:/cv.pdf")
+    assert out["answers"][0]["action"] == "attach_resume"
+    assert out["answers"][0]["path"] == "C:/cv.pdf"
+
+
+def test_a_malformed_request_yields_no_fields() -> None:
+    """A bad body must not crash the server the extension depends on."""
+    assert parse_request(b"not json") == []
+    assert parse_request(b'{"fields": "nope"}') == []

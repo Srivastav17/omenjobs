@@ -1,0 +1,234 @@
+/**
+ * Scans an application form, asks the local OMEN server what each field
+ * means, and types the answers in.
+ *
+ * The judgement lives on the server, which is the same code the CLI uses.
+ * This script scans and types; it decides nothing. That keeps one place
+ * to fix a mis-mapping, and means the rule "a question with no recorded
+ * answer is left blank" cannot drift between the two.
+ *
+ * It never clicks submit. It runs in a browser the user is already
+ * signed into, so it reaches forms the CLI cannot - Workday, iCIMS, a
+ * Greenhouse form behind a candidate account - and stops in exactly the
+ * same place.
+ */
+
+const OMEN = "http://127.0.0.1:8787";
+
+// Controls that perform an action rather than hold a value. A submit
+// button is the one element that must never be touched.
+const ACTION_TYPES = ["submit", "button", "reset", "image"];
+
+/** Read a field's visible label, trying every place forms hide it. */
+function labelFor(el) {
+  if (el.id) {
+    const forLabel = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+    if (forLabel) return clean(forLabel.innerText);
+  }
+  const wrapping = el.closest("label");
+  if (wrapping) return clean(wrapping.innerText);
+
+  const parent = el.parentElement;
+  const sibling = parent && parent.querySelector(":scope > label, :scope > legend");
+  if (sibling) return clean(sibling.innerText);
+
+  return clean(el.getAttribute("aria-label") || el.getAttribute("placeholder") || "");
+}
+
+function clean(text) {
+  return (text || "").replace(/\s+/g, " ").replace(/\*\s*$/, "").trim();
+}
+
+/** Whether an element is actually on screen and fillable. */
+function isVisible(el) {
+  if (el.type === "file") return true;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+/** Options offered by a select, or by a react-select style combobox. */
+function optionsFor(el) {
+  if (el.tagName.toLowerCase() === "select") {
+    return [...el.options].map((o) => o.text.trim()).filter(Boolean);
+  }
+  const listboxId = el.getAttribute("aria-controls");
+  if (listboxId) {
+    const listbox = document.getElementById(listboxId);
+    if (listbox) {
+      return [...listbox.querySelectorAll("[role=option]")].map((o) =>
+        o.innerText.trim()
+      );
+    }
+  }
+  return [];
+}
+
+/** Collect every fillable field on the page. */
+function scan() {
+  const fields = [];
+  document.querySelectorAll("input, select, textarea").forEach((el, index) => {
+    if (el.type === "hidden") return;
+    if (ACTION_TYPES.includes((el.type || "").toLowerCase())) return;
+    if (!isVisible(el)) return;
+
+    const label = labelFor(el);
+    if (!label && !el.id && !el.name) return;
+
+    el.dataset.omenIndex = String(index);
+    fields.push({
+      id: String(index),
+      label: label,
+      name: el.name || "",
+      type: (el.tagName.toLowerCase() === "select" ? "select" : el.type) || "text",
+      required: el.required || el.getAttribute("aria-required") === "true",
+      options: optionsFor(el),
+    });
+  });
+  return fields;
+}
+
+function elementFor(id) {
+  return document.querySelector(`[data-omen-index="${id}"]`);
+}
+
+/**
+ * Set a value the way the page notices.
+ *
+ * React and similar frameworks track the input's value internally, so
+ * assigning `el.value` leaves the component's own state stale and the
+ * field submits empty. Using the native setter and then dispatching the
+ * events the framework listens for is what makes the change stick.
+ */
+function setValue(el, value) {
+  const proto =
+    el.tagName.toLowerCase() === "textarea"
+      ? window.HTMLTextAreaElement.prototype
+      : window.HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  if (setter) setter.call(el, value);
+  else el.value = value;
+
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+/** Choose an option in a native select. */
+function selectOption(el, value) {
+  const wanted = value.trim().toLowerCase();
+  for (const option of el.options) {
+    if (option.text.trim().toLowerCase() === wanted) {
+      el.value = option.value;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Type into a combobox and click the matching option. */
+async function fillCombobox(el, value) {
+  el.focus();
+  el.click();
+  await pause(250);
+  setValue(el, value);
+  await pause(600);
+
+  const listboxId = el.getAttribute("aria-controls");
+  const scope = listboxId ? document.getElementById(listboxId) : document;
+  const options = [...(scope || document).querySelectorAll("[role=option]")];
+  const wanted = norm(value);
+
+  const match =
+    options.find((o) => norm(o.innerText) === wanted) ||
+    options.find((o) => norm(o.innerText).startsWith(wanted + " "));
+
+  if (match) {
+    match.click();
+    await pause(200);
+    return true;
+  }
+  return false;
+}
+
+function norm(text) {
+  return (text || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function pause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Ask the server, then fill what it answered. */
+async function run() {
+  const fields = scan();
+  if (!fields.length) {
+    return { ok: false, message: "No form fields found on this page." };
+  }
+
+  let payload;
+  try {
+    const response = await fetch(`${OMEN}/api/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fields, url: location.href }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    payload = await response.json();
+  } catch (error) {
+    return {
+      ok: false,
+      message: `Cannot reach OMEN at ${OMEN}. Is 'omen ui' running? (${error.message})`,
+    };
+  }
+
+  let filled = 0;
+  const skipped = [];
+
+  for (const answer of payload.answers || []) {
+    const el = elementFor(answer.id);
+    if (!el) continue;
+
+    if (answer.action === "attach_resume") {
+      // A file input cannot be set from script for security reasons, so
+      // the path is reported for the user to attach.
+      skipped.push({ label: answer.label, reason: `attach: ${answer.path}` });
+      continue;
+    }
+    if (answer.action !== "fill" || !answer.value) {
+      if (answer.label) skipped.push({ label: answer.label, reason: answer.reason });
+      continue;
+    }
+
+    try {
+      const tag = el.tagName.toLowerCase();
+      if (tag === "select") {
+        if (selectOption(el, answer.value)) filled++;
+        else skipped.push({ label: answer.label, reason: "option not offered" });
+      } else if (el.getAttribute("role") === "combobox") {
+        if (await fillCombobox(el, answer.value)) filled++;
+        else skipped.push({ label: answer.label, reason: "option not offered" });
+      } else if (el.type === "checkbox") {
+        if (["yes", "true", "1"].includes(answer.value.toLowerCase()) && !el.checked) {
+          el.click();
+        }
+        filled++;
+      } else {
+        setValue(el, answer.value);
+        filled++;
+      }
+      el.style.outline = "2px solid #4ade80";
+    } catch (error) {
+      skipped.push({ label: answer.label, reason: error.message });
+    }
+  }
+
+  return { ok: true, filled, total: fields.length, skipped };
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.action === "omen-fill") {
+    run().then(sendResponse);
+    return true; // keeps the channel open for the async reply
+  }
+  return false;
+});

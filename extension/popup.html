@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      :root { color-scheme: light dark; }
+      body {
+        width: 300px;
+        margin: 0;
+        padding: 14px;
+        font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: #fbfbfd;
+        color: #16181d;
+      }
+      @media (prefers-color-scheme: dark) {
+        body { background: #171a21; color: #e8eaee; }
+        .box { background: #1f232b !important; border-color: #2b313b !important; }
+      }
+      h1 { font-size: 14px; margin: 0 0 2px; }
+      .sub { color: #6b7280; font-size: 11.5px; margin-bottom: 12px; }
+      button {
+        width: 100%;
+        padding: 9px;
+        font: inherit;
+        font-weight: 600;
+        color: #fff;
+        background: #2563eb;
+        border: 0;
+        border-radius: 7px;
+        cursor: pointer;
+      }
+      button:hover { background: #1d4ed8; }
+      button:disabled { background: #9aa1ab; cursor: default; }
+      .box {
+        margin-top: 12px;
+        padding: 9px 10px;
+        background: #fff;
+        border: 1px solid #e6e8ec;
+        border-radius: 7px;
+        font-size: 12px;
+        max-height: 260px;
+        overflow-y: auto;
+      }
+      .ok { color: #128a4d; font-weight: 600; }
+      .warn { color: #b45309; }
+      .err { color: #b91c1c; }
+      ul { margin: 6px 0 0; padding-left: 16px; }
+      li { margin-bottom: 3px; color: #6b7280; }
+      .note { margin-top: 10px; font-size: 11px; color: #6b7280; }
+    </style>
+  </head>
+  <body>
+    <h1>OMEN Jobs Autofill</h1>
+    <div class="sub">Fills this form from your profile. Never submits.</div>
+    <button id="fill">Fill this form</button>
+    <div id="out"></div>
+    <div class="note">
+      Needs <code>omen ui</code> running. Check every value before you submit.
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>
