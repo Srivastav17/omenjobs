@@ -169,5 +169,9 @@ class AnalysisService:
         )
         return report
 
+    async def close(self) -> None:
+        """Release the underlying AI client."""
+        await self._analyzer.close()
+
 
 __all__ = ["AnalysisReport", "AnalysisService"]

@@ -119,12 +119,17 @@ class TailoredResume(BaseModel):
     tailoring_notes: list[str] = Field(default_factory=list)
     model_name: str = ""
 
-    def to_markdown(self, *, name: str, contact: str) -> str:
+    def to_markdown(
+        self, *, name: str, contact: str, passthrough: str = ""
+    ) -> str:
         """Render as markdown, the canonical stored form.
 
         Args:
             name: The candidate's full name.
             contact: One-line contact string.
+            passthrough: Sections copied verbatim from the master resume -
+                education, certifications, awards. These are never sent
+                through the model, so they cannot be altered or dropped.
 
         Returns:
             The resume as markdown.
@@ -139,6 +144,11 @@ class TailoredResume(BaseModel):
                 lines.append("")
                 lines += [f"- {bullet}" for bullet in role.bullets]
                 lines.append("")
+
+        # Education and credentials go above skills, matching the master
+        # resume's order, and are inserted verbatim.
+        if passthrough.strip():
+            lines += [passthrough.strip(), ""]
 
         if self.skills:
             lines += ["## Skills", "", ", ".join(self.skills), ""]
@@ -218,6 +228,10 @@ class ResumeTailor:
             ],
             model_name=self._model,
         )
+
+    async def close(self) -> None:
+        """Release the underlying AI client."""
+        await self._client.close()
 
     def _build_prompt(self, job: Job) -> str:
         """Assemble the user message for one job."""

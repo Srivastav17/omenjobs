@@ -322,7 +322,7 @@ async def _run_analysis(service: Any, limit: int, force: bool) -> Any:
     try:
         return await service.run(limit=limit, force=force)
     finally:
-        await service._analyzer._client.close()
+        await service.close()
 
 
 def _score_markup(score: float) -> str:
@@ -444,7 +444,7 @@ async def _run_tailoring(service: Any, jobs: list[Any]) -> list[Any]:
             results.append(await service.generate(job))
         return results
     finally:
-        await service._tailor._client.close()
+        await service.close()
 
 
 @app.command()

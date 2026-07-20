@@ -19,7 +19,7 @@ from omen_jobs.ai.client import AIClient
 from omen_jobs.ai.tailor import TAILOR_SCHEMA, ResumeTailor, TailoredResume, TailoredRole
 from omen_jobs.core.exceptions import AIError
 from omen_jobs.documents import guard, pdf
-from omen_jobs.documents.service import DocumentService
+from omen_jobs.documents.service import DocumentService, extract_passthrough_sections
 from omen_jobs.models.job import Job, JobStatus
 from omen_jobs.storage.unit_of_work import UnitOfWork
 
@@ -387,6 +387,93 @@ async def test_a_flagged_resume_is_still_written(
     assert not result.is_clean
     assert result.markdown_path.is_file()
     assert result.report.problems
+
+
+def test_passthrough_sections_are_extracted() -> None:
+    """Education, certifications, and awards are pulled out verbatim.
+
+    The model is only asked for a summary, roles, and skills, so without
+    this the tailored resume silently loses the candidate's degrees and
+    credentials entirely.
+    """
+    master = MASTER + (
+        "\n## Education\n\n- PGPPro - Indian School of Business - July 2021\n"
+        "\n## Certifications\n\n- Executive Presence - ISB - December 2020\n"
+        "\n## Awards & Honors\n\n- Brand Ambassador Award\n"
+    )
+    extracted = extract_passthrough_sections(master)
+
+    assert "Indian School of Business" in extracted
+    assert "Executive Presence" in extracted
+    assert "Brand Ambassador Award" in extracted
+    # Sections the model rewrites must not be duplicated in here.
+    assert "## Experience" not in extracted
+    assert "## Skills" not in extracted
+
+
+def test_passthrough_rejoins_hard_wrapped_bullets() -> None:
+    """A bullet wrapped across lines in the master becomes one line.
+
+    The PDF renderer handles lines independently, so a continuation would
+    otherwise render as its own unindented paragraph hanging below the
+    bullet it belongs to.
+    """
+    master = (
+        "## Certifications\n\n"
+        "- Certificate in Full Stack Development - National Skill Development\n"
+        "  Corporation\n"
+    )
+    extracted = extract_passthrough_sections(master)
+
+    assert "National Skill Development Corporation" in extracted
+    assert len([ln for ln in extracted.splitlines() if ln.strip()]) == 2
+
+
+def test_passthrough_is_empty_when_there_is_nothing_to_carry() -> None:
+    """A resume with no credentials sections yields nothing, not a crash."""
+    assert extract_passthrough_sections(MASTER) == ""
+
+
+def test_passthrough_reaches_the_rendered_markdown() -> None:
+    """Carried sections appear in the final document, above skills."""
+    resume = TailoredResume(
+        summary="A summary.",
+        roles=[TailoredRole(company="iCIMS", title="Senior PM", dates="2025")],
+        skills=["GTM"],
+    )
+    markdown = resume.to_markdown(
+        name="Gaurav Srivastava",
+        contact="a@b.com",
+        passthrough="## Education\n\n- PGPPro - ISB",
+    )
+
+    assert "## Education" in markdown
+    assert "PGPPro" in markdown
+    assert markdown.index("## Education") < markdown.index("## Skills")
+
+
+async def test_generated_resume_keeps_education(
+    uow: UnitOfWork, tmp_path: Path, sample_profile: Any
+) -> None:
+    """End to end: a degree in the master survives into the output."""
+    master = MASTER + "\n## Education\n\n- PGPPro - Indian School of Business\n"
+    job = uow.jobs.upsert(make_job())
+    service = DocumentService(
+        uow,
+        ResumeTailor(
+            AIClient(api_key="k", client=stub_client(GOOD_REPLY)),
+            model="m",
+            master_resume=master,
+        ),
+        master_resume=master,
+        profile=sample_profile,
+        output_dir=tmp_path,
+    )
+
+    result = await service.generate(job)
+    written = result.markdown_path.read_text(encoding="utf-8")
+
+    assert "Indian School of Business" in written
 
 
 def test_filenames_are_human_recognisable() -> None:

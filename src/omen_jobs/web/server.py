@@ -97,11 +97,17 @@ class _Handler(BaseHTTPRequestHandler):
         uow = self.context.uow
         rows = collect_rows(uow)
         analysed = sum(1 for _, analysis in rows if analysis is not None)
+        tailored = sum(
+            1
+            for job, _ in rows
+            if job.id is not None and uow.documents.list_for_job(job.id)
+        )
         return render.dashboard(
             stats=self.context.tracker.stats(),
             rows=rows,
             threshold=self.context.settings.application.min_score_to_apply,
             analysed_count=analysed,
+            tailored_count=tailored,
         )
 
     def _job(self, raw_id: str) -> str:

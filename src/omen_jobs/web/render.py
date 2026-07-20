@@ -149,6 +149,7 @@ def dashboard(
     rows: list[tuple[Job, JobAnalysis | None]],
     threshold: float,
     analysed_count: int,
+    tailored_count: int = 0,
 ) -> str:
     """Render the main dashboard page.
 
@@ -157,6 +158,7 @@ def dashboard(
         rows: Jobs paired with their latest analysis, if any.
         threshold: The configured application threshold.
         analysed_count: How many jobs carry an analysis.
+        tailored_count: How many jobs have a generated resume.
 
     Returns:
         A complete HTML document.
@@ -172,13 +174,15 @@ def dashboard(
             (total, "jobs found"),
             (analysed_count, "analysed"),
             (len(passing), f"clear {threshold:.0f}"),
+            (tailored_count, "resumes ready"),
             (f"{avg:.0f}" if avg is not None else "&mdash;", "avg score"),
             (f"{stats.submitted_today}/{stats.daily_limit}", "today's quota"),
         )
     ).replace("&amp;mdash;", "&mdash;")
 
-    # The pipeline is shown honestly: stages that do not exist yet say so
-    # rather than displaying a zero that looks like a result.
+    # The pipeline is shown honestly: a stage that does not exist yet says
+    # so, rather than displaying a zero that reads as "none yet" when the
+    # truth is "this feature is not built".
     pipeline = (
         f"<div class='pipe'>"
         f"<span class='step'>Found <b>{total}</b></span><span class='arrow'>&rarr;</span>"
@@ -186,7 +190,7 @@ def dashboard(
         f"<span class='arrow'>&rarr;</span>"
         f"<span class='step'>Recommended <b>{len(passing)}</b></span>"
         f"<span class='arrow'>&rarr;</span>"
-        f"<span class='step pending'>Tailoring &mdash; not built</span>"
+        f"<span class='step'>Tailored <b>{tailored_count}</b></span>"
         f"<span class='arrow'>&rarr;</span>"
         f"<span class='step pending'>Applying &mdash; not built</span>"
         f"</div>"

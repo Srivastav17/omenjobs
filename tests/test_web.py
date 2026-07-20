@@ -82,14 +82,58 @@ def test_dashboard_marks_unscored_jobs() -> None:
 
 
 def test_dashboard_is_honest_about_unbuilt_stages() -> None:
-    """Tailoring and applying are labelled unbuilt, not shown as zero.
+    """Applying is labelled unbuilt rather than shown as a zero.
 
     A zero next to "Applied" reads as "nothing applied yet" rather than
     "this feature does not exist", which is the more misleading of the
-    two readings.
+    two readings. Tailoring is a real stage now and shows a real count,
+    so it must NOT carry the unbuilt label any more.
     """
     html = render.dashboard(stats=FakeStats(), rows=[], threshold=70, analysed_count=0)
-    assert html.count("not built") >= 2
+    assert "Applying &mdash; not built" in html
+    assert "Tailoring &mdash; not built" not in html
+
+
+def test_dashboard_reports_the_tailored_count() -> None:
+    """Generated resumes appear in the pipeline and the tiles."""
+    job = make_job()
+    job.id = 1
+    html = render.dashboard(
+        stats=FakeStats(),
+        rows=[(job, make_analysis(1, 82))],
+        threshold=70,
+        analysed_count=1,
+        tailored_count=1,
+    )
+    assert "Tailored <b>1</b>" in html
+    assert "resumes ready" in html
+
+
+def test_job_detail_lists_generated_documents() -> None:
+    """Every stored version of a resume is shown, newest first."""
+    from pathlib import Path
+
+    from omen_jobs.models.document import Document, DocumentType
+
+    job = make_job()
+    job.id = 3
+    docs = [
+        Document(
+            job_id=3,
+            document_type=DocumentType.RESUME,
+            version=v,
+            path=Path(f"data/generated/resume-acme-pm-v{v}.pdf"),
+        )
+        for v in (2, 1)
+    ]
+    html = render.job_detail(job, make_analysis(3), docs)
+
+    assert "Tailored resumes" in html
+    assert "resume-acme-pm-v2.pdf" in html
+    assert "resume-acme-pm-v1.pdf" in html
+    # The files do not exist in a test tree, which the page states rather
+    # than linking to something that will 404.
+    assert "file missing" in html
 
 
 def test_job_detail_shows_full_reasoning() -> None:
@@ -155,6 +199,10 @@ class StubAnalyzer:
     def __init__(self, score: float = 78.0) -> None:
         self._score = score
         self.seen: list[Job] = []
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
 
     async def analyze_many(self, jobs: list[Job]) -> list[tuple[Job, JobAnalysis | None]]:
         self.seen.extend(jobs)
@@ -274,7 +322,3 @@ def test_stats_placeholder_is_unused(uow: UnitOfWork) -> None:
     """Guard that the fake stats object still matches what render reads."""
     html = render.dashboard(stats=FakeStats(), rows=[], threshold=70, analysed_count=0)
     assert "0/10" in html
-
-
-def _unused(_: Any) -> None:
-    """Placeholder to keep linters quiet about the Any import."""

@@ -25,6 +25,87 @@ from omen_jobs.storage.unit_of_work import UnitOfWork
 
 log = get_logger(__name__)
 
+# Sections carried into every tailored resume untouched. They are facts
+# about the candidate that no posting changes, and the model has no
+# business rewriting a degree or a certification date - so they never go
+# through it at all.
+PASSTHROUGH_HEADINGS = (
+    "education",
+    "certification",
+    "certifications",
+    "awards",
+    "awards & honors",
+    "awards and honours",
+    "publications",
+    "licenses",
+)
+
+
+def extract_passthrough_sections(master_resume: str) -> str:
+    """Pull the verbatim sections out of the master resume.
+
+    Without this the tailored resume silently loses the candidate's
+    degrees, certifications, and awards, because the model is only asked
+    for a summary, roles, and skills.
+
+    Args:
+        master_resume: The master resume, as markdown.
+
+    Returns:
+        The matching ``##`` sections, joined and unchanged. Empty if the
+        resume has none.
+    """
+    blocks: list[str] = []
+    current: list[str] | None = None
+
+    for line in master_resume.splitlines():
+        if line.startswith("## "):
+            if current:
+                blocks.append("\n".join(current).rstrip())
+            heading = line[3:].strip().lower().rstrip(":")
+            current = [line] if heading in PASSTHROUGH_HEADINGS else None
+        elif line.startswith("# "):
+            # A new document-level heading ends any section in progress.
+            if current:
+                blocks.append("\n".join(current).rstrip())
+            current = None
+        elif current is not None:
+            current.append(line)
+
+    if current:
+        blocks.append("\n".join(current).rstrip())
+
+    return _rejoin_wrapped_bullets("\n\n".join(blocks).strip())
+
+
+def _rejoin_wrapped_bullets(markdown: str) -> str:
+    """Fold hard-wrapped bullet continuations back onto one line.
+
+    A master resume wrapped at 79 columns splits long bullets across
+    lines. The PDF renderer treats each line separately, so a
+    continuation would render as its own unindented paragraph rather than
+    flowing under its bullet.
+
+    Args:
+        markdown: A block of markdown.
+
+    Returns:
+        The same content with continuation lines merged into their bullet.
+    """
+    out: list[str] = []
+    for line in markdown.splitlines():
+        is_continuation = (
+            line.startswith((" ", "\t"))
+            and line.strip()
+            and out
+            and out[-1].lstrip().startswith("- ")
+        )
+        if is_continuation:
+            out[-1] = f"{out[-1].rstrip()} {line.strip()}"
+        else:
+            out.append(line)
+    return "\n".join(out)
+
 
 @dataclass(slots=True)
 class GeneratedResume:
@@ -101,6 +182,7 @@ class DocumentService:
         markdown = tailored.to_markdown(
             name=self._profile.personal.full_name,
             contact=self._contact_line(),
+            passthrough=extract_passthrough_sections(self._master),
         )
 
         version = self._uow.documents.next_version(job.id, DocumentType.RESUME)
@@ -147,6 +229,10 @@ class DocumentService:
             pdf_path=pdf_path,
             report=report,
         )
+
+    async def close(self) -> None:
+        """Release the underlying AI client."""
+        await self._tailor.close()
 
     def _contact_line(self) -> str:
         """Build the one-line contact header."""

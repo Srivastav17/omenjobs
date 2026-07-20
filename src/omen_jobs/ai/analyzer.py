@@ -193,6 +193,10 @@ class JobAnalyzer:
 
         return list(await asyncio.gather(*(run(job) for job in jobs)))
 
+    async def close(self) -> None:
+        """Release the underlying AI client."""
+        await self._client.close()
+
     def _build_prompt(self, job: Job) -> str:
         """Assemble the user message for one job."""
         parts = [
