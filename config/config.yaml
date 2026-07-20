@@ -9,18 +9,19 @@ search:
   # A job matches if ANY keyword appears in its title or description, so
   # these are deliberately broad. Narrow them if the results get noisy.
   keywords:
-    - "Product Manager"
+    # Senior and above only. A plain "Product Manager" search returns
+    # associate and mid-level roles that are a step down from 18 years,
+    # and they crowded out the roles worth reading.
     - "Senior Product Manager"
     - "Lead Product Manager"
-    - "Group Product Manager"
     - "Principal Product Manager"
+    - "Group Product Manager"
     - "Director of Product"
+    - "Director Product Management"
+    - "Senior Director Product Management"
     - "Head of Product"
-    - "AI Product Manager"
+    - "VP Product"
     - "Product Lead"
-  # Hyderabad only. Globally-remote postings still pass: a role advertised
-  # as plain "Remote" or "Remote Global" names no region, so it is open
-  # from anywhere. Region-locked remote ("Remote - US") is still excluded.
   locations:
     - "Hyderabad"
   experience_years: 18
@@ -67,6 +68,12 @@ sites:
     enabled: true
     submit_mode: "auto_after_review"
     boards:
+      - "salesloft"
+      - "hackerrank"
+      - "zscaler"
+      - "rubrik"
+      - "qualtrics"
+      - "amplitude"
       # --- Hyderabad-based B2B SaaS: the strongest fit ---
       - zenoti          # Hyderabad HQ, Lead PM roles open
       - highradius      # Hyderabad HQ, Senior PM roles open
@@ -107,6 +114,8 @@ sites:
     enabled: true
     submit_mode: "auto_after_review"
     boards:
+      - "linear"
+      - "vanta"
       # --- HR tech ---
       - ashby           # Ashby itself
       - docebo

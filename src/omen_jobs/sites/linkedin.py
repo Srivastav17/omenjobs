@@ -47,7 +47,7 @@ REQUEST_DELAY = 3.0
 # LinkedIn's search is semantic - "Product Manager" already returns the
 # senior, lead, and principal variants - so sending every configured
 # keyword multiplies the request count for almost no extra coverage.
-MAX_QUERIES = 2
+MAX_QUERIES = 4
 
 _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

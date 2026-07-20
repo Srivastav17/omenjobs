@@ -99,7 +99,10 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     (r"last\s*name|family\s*name|surname|^lname", "last_name"),
     (r"full\s*name|^name$|your name", "full_name"),
     (r"e-?mail", "email"),
-    (r"phone|mobile|contact number", "phone"),
+    # "Your Number" is how a Google Form asks for a phone number.
+    # Anchored so it cannot swallow "Employee Number" or "Number of
+    # years", which are not contact details.
+    (r"phone|mobile|contact number|^your number$|^number$", "phone"),
     (r"linked\s*in", "linkedin"),
     (r"git\s*hub", "github"),
     (r"\bwebsite\b|portfolio|personal site|blog", "portfolio"),

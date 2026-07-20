@@ -23,6 +23,22 @@ function labelFor(el) {
     const forLabel = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
     if (forLabel) return clean(forLabel.innerText);
   }
+
+  // aria-labelledby points at the element holding the question text.
+  // Google Forms labels every input this way and uses no <label> at all,
+  // so without this an entire Google Form reads as unlabelled fields and
+  // nothing gets answered.
+  const labelledBy = el.getAttribute("aria-labelledby");
+  if (labelledBy) {
+    const text = labelledBy
+      .split(/\s+/)
+      .map((id) => document.getElementById(id))
+      .filter(Boolean)
+      .map((node) => clean(node.innerText))
+      .filter(Boolean)
+      .join(" ");
+    if (text) return text;
+  }
   const wrapping = el.closest("label");
   if (wrapping) return clean(wrapping.innerText);
 
@@ -80,6 +96,15 @@ function optionsFor(el) {
       );
     }
   }
+
+  // A div dropdown often holds its options inside itself, hidden until
+  // opened. Reading them without opening lets the server pick the right
+  // one before anything is clicked.
+  const own = [...el.querySelectorAll("[role=option]")]
+    .map((o) => o.innerText.trim())
+    .filter(Boolean);
+  if (own.length) return own;
+
   return [];
 }
 
@@ -118,12 +143,38 @@ function radioQuestion(el) {
   return "";
 }
 
+/**
+ * What kind of control this is, treating a div that behaves like a
+ * dropdown as a dropdown.
+ */
+function fieldType(el) {
+  const tag = el.tagName.toLowerCase();
+  if (tag === "select") return "select";
+  const role = (el.getAttribute("role") || "").toLowerCase();
+  if (role === "listbox" || role === "combobox") return "select";
+  return el.type || "text";
+}
+
 /** Collect every fillable field on the page. */
 function scan() {
   const fields = [];
   const radioGroups = new Set();
 
-  document.querySelectorAll("input, select, textarea").forEach((el, index) => {
+  // Custom widgets built from divs are included: Google Forms dropdowns
+  // are a div with role=listbox and no underlying select, so querying
+  // only real form elements misses every choice question on the page.
+  const CONTROLS = "input, select, textarea, [role=listbox], [role=combobox]";
+
+  document.querySelectorAll(CONTROLS).forEach((el, index) => {
+    // A real control that also carries the role is one element, not two.
+    if (
+      el.hasAttribute("role") &&
+      !["input", "select", "textarea"].includes(el.tagName.toLowerCase()) &&
+      el.querySelector("input, select, textarea")
+    ) {
+      return;
+    }
+
     if (el.type === "hidden") return;
     if (ACTION_TYPES.includes((el.type || "").toLowerCase())) return;
     if (!isVisible(el)) return;
@@ -154,6 +205,25 @@ function scan() {
     }
 
     const label = labelFor(el);
+
+    // A file input is identifiable by type alone, so it is kept even
+    // with no label, id, or name. Workday's upload step has exactly
+    // that - one unlabelled file input behind a drop zone - and
+    // discarding it reported "no form fields" on a page whose only
+    // purpose is to take a resume.
+    if (el.type === "file") {
+      el.dataset.omenIndex = String(index);
+      fields.push({
+        id: String(index),
+        label: label || "Resume",
+        name: el.name || "",
+        type: "file",
+        required: false,
+        options: [],
+      });
+      return;
+    }
+
     if (!label && !el.id && !el.name) return;
 
     el.dataset.omenIndex = String(index);
@@ -161,11 +231,39 @@ function scan() {
       id: String(index),
       label: label,
       name: el.name || "",
-      type: (el.tagName.toLowerCase() === "select" ? "select" : el.type) || "text",
+      type: fieldType(el),
       required: el.required || el.getAttribute("aria-required") === "true",
       options: optionsFor(el),
     });
   });
+
+  // Some upload widgets create the file input only once "Select file" is
+  // clicked, which opens a native dialog this tool must not touch. The
+  // drop zone itself is always present, and a drop carries a file just
+  // as well - so it stands in as the target when no input exists.
+  if (!fields.some((f) => f.type === "file")) {
+    const zone = [...document.querySelectorAll("div, section")].find((node) => {
+      const text = clean(node.innerText).toLowerCase();
+      if (!/drop file|drag and drop|drop your (resume|cv)|select file/.test(text)) {
+        return false;
+      }
+      // The innermost matching element, not the page wrapper that
+      // happens to contain the words.
+      return text.length < 200 && node.getBoundingClientRect().height > 40;
+    });
+    if (zone) {
+      zone.dataset.omenIndex = "dropzone";
+      fields.push({
+        id: "dropzone",
+        label: "Resume",
+        name: "",
+        type: "file",
+        required: false,
+        options: [],
+      });
+    }
+  }
+
   return fields;
 }
 
@@ -332,14 +430,21 @@ async function attachResume(el) {
     const file = new File([bytes], reply.file.name, { type: "application/pdf" });
     const transfer = new DataTransfer();
     transfer.items.add(file);
-    el.files = transfer.files;
 
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
+    // Only a real file input has a files property to assign. A drop zone
+    // standing in for one takes the file through the drop event below.
+    if (el.tagName.toLowerCase() === "input") {
+      el.files = transfer.files;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }
 
     // Drag-and-drop zones listen for a drop rather than a change, so
     // send one at the surrounding widget too.
-    const zone = el.closest("[class*=drop], [class*=upload], form") || el.parentElement;
+    const zone =
+      el.tagName.toLowerCase() === "input"
+        ? el.closest("[class*=drop], [class*=upload], form") || el.parentElement
+        : el;
     if (zone) {
       zone.dispatchEvent(
         new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer })
@@ -422,6 +527,11 @@ async function run() {
       } else if (el.getAttribute("role") === "combobox") {
         if (await fillCombobox(el, answer.value)) filled++;
         else if (await clickAndPick(el, answer.value)) filled++;
+        else skipped.push({ label: answer.label, reason: "option not offered" });
+      } else if (el.getAttribute("role") === "listbox") {
+        // A div dropdown - Google Forms, and most design systems. There
+        // is nothing to type into, so it has to be opened and clicked.
+        if (await clickAndPick(el, answer.value)) filled++;
         else skipped.push({ label: answer.label, reason: "option not offered" });
       } else if (el.type === "checkbox") {
         if (["yes", "true", "1"].includes(answer.value.toLowerCase()) && !el.checked) {
