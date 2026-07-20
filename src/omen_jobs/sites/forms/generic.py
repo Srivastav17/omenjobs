@@ -38,7 +38,13 @@ DISCOVER_JS = """
   document.querySelectorAll('input, select, textarea').forEach(el => {
     if (el.type === 'hidden') return;
     if (ACTIONS.includes((el.type || '').toLowerCase())) return;
-    if (el.offsetParent === null && el.type !== 'file') return;
+    // offsetParent is not a reliable visibility test: widgets like the
+    // phone country picker keep a 0x0 search input that reports a parent
+    // and then refuses every click. Measure the box instead.
+    if (el.type !== 'file') {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return;
+    }
     let label = '';
     if (el.id) {
       const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
@@ -403,17 +409,37 @@ async def fill_combobox(target: Any, locator: Any, value: str) -> None:
     await locator.type(value, delay=35)
     await target.wait_for_timeout(700)
 
-    options: list[str] = await target.evaluate(
-        "() => [...document.querySelectorAll('[role=option]')].map(o => o.innerText.trim())"
-    )
+    # Scope the options to THIS control's own listbox. A page-wide
+    # [role=option] query picks up whatever other widget has a listbox in
+    # the DOM - on Degreed the phone number field keeps a 246-entry
+    # country list mounted, so every dropdown appeared to be offering
+    # "Afghanistan, Albania, Algeria" and nothing ever matched.
+    listbox_id = await locator.get_attribute("aria-controls")
+    scope = f"#{listbox_id}" if listbox_id else None
+
+    if scope:
+        option_locator = target.locator(f"{scope} [role=option]")
+    else:
+        option_locator = locator.locator(
+            "xpath=ancestor::*[contains(@class,'select')][1]"
+        ).locator("[role=option]")
+
+    try:
+        await option_locator.first.wait_for(state="visible", timeout=4000)
+    except Exception as exc:
+        raise ValueError("the option list did not open") from exc
+
+    options = [text.strip() for text in await option_locator.all_inner_texts()]
     if not options:
         raise ValueError("no options appeared")
 
     match = _closest_option(options, value)
     if match is None:
-        raise ValueError(f"no option matching {value!r} among {len(options)}")
+        raise ValueError(
+            f"no option matching {value!r} among {len(options)}: {options[:6]}"
+        )
 
-    await target.locator("[role=option]", has_text=match).first.click()
+    await option_locator.filter(has_text=match).first.click()
     await target.wait_for_timeout(250)
 
 
