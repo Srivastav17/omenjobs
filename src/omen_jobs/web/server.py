@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import threading
+import os
+import subprocess
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any
@@ -287,6 +289,39 @@ def build_server(
     return ThreadingHTTPServer((host, port), handler)  # type: ignore[arg-type]
 
 
+CHROME_PATHS = (
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+)
+
+
+def _open_in_chrome(url: str) -> None:
+    """Open the dashboard in Chrome, falling back to the default browser.
+
+    The autofill extension is installed in Chrome, so opening the
+    dashboard in whatever browser Windows considers default - Edge, on
+    this machine - puts the dashboard and the extension in two different
+    browsers. Every link followed from the dashboard then lands somewhere
+    the extension cannot reach, which reads as the extension being broken.
+    """
+    import shutil
+
+    chrome = shutil.which("chrome")
+    if chrome is None:
+        chrome = next((p for p in CHROME_PATHS if os.path.exists(p)), None)
+
+    if chrome is None:
+        log.info("web.chrome_not_found")
+        webbrowser.open(url)
+        return
+
+    try:
+        subprocess.Popen([chrome, url])
+    except OSError as exc:
+        log.warning("web.chrome_launch_failed", error=str(exc))
+        webbrowser.open(url)
+
+
 def serve(
     context: AppContext,
     *,
@@ -309,7 +344,7 @@ def serve(
     if open_browser:
         # Delayed so the server is accepting connections before the tab
         # opens; otherwise the first load can race and show an error.
-        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.5, lambda: _open_in_chrome(url)).start()
 
     try:
         server.serve_forever()

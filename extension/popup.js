@@ -8,6 +8,12 @@
  */
 
 const button = document.getElementById("fill");
+
+// Shown on every run. Reloading an unpacked extension is easy to think
+// you have done and easy to have not done, and the symptom - old
+// behaviour with no error - looks exactly like a bug in the new code.
+// A visible version number settles it in one glance.
+const VERSION = chrome.runtime.getManifest().version;
 const out = document.getElementById("out");
 
 function show(html) {
@@ -45,7 +51,9 @@ button.addEventListener("click", async () => {
     }
 
     const skipped = result.skipped || [];
-    let html = `<span class="ok">Filled ${result.filled} of ${result.total} fields.</span>`;
+    let html =
+      `<span class="ok">Filled ${result.filled} of ${result.total} fields.</span>` +
+      `<span style="float:right;color:#6b7280">v${VERSION}</span>`;
 
     if (skipped.length) {
       html += `<div class="warn" style="margin-top:8px">${skipped.length} left for you:</div><ul>`;
