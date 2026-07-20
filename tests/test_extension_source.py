@@ -77,3 +77,21 @@ def test_never_clicks_submit() -> None:
     assert "ACTION_TYPES" in content, "the submit-control guard is gone"
     for banned in ["submit()", '[type=submit]"', "requestSubmit"]:
         assert banned not in content, f"content.js may submit the form: {banned}"
+
+
+def test_no_control_bytes_in_python_source() -> None:
+    """The same corruption has hit Python source, not just JavaScript.
+
+    A word-boundary escape in a regex was written into the file as a
+    literal backspace byte four separate times. In a regex it matches
+    nothing and raises nothing, so the guard it belonged to was simply
+    dead - which is the worst way for a check to fail.
+    """
+    root = pathlib.Path(__file__).resolve().parents[1] / "src"
+    offenders = [
+        f"{path.relative_to(root)}:{n}"
+        for path in root.rglob("*.py")
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if any(ord(c) < 0x20 and c != chr(9) for c in line)
+    ]
+    assert not offenders, f"control bytes in Python source: {offenders}"

@@ -196,21 +196,47 @@ async def answer_with_resume(
 
 
 def _match_option(options: list[str], value: str) -> str:
-    """Return the offered option matching a recorded answer, or ""."""
+    """Return the offered option matching a recorded answer, or "".
+
+    Matching is deliberately narrow: exact text, then a leading phrase,
+    then a singular/plural difference. Accenture offers "Job Boards"
+    where the profile records "Job Board", and refusing that pairing
+    left a required question blank over one letter.
+
+    Nothing looser than this. Picking the nearest-looking option is how
+    a wrong answer reaches a real application, and a blank field the
+    user is told about is the better failure.
+    """
     import re
 
     def norm(text: str) -> str:
         return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
 
-    for candidate in [part.strip() for part in value.split("|") if part.strip()]:
+    def singular(text: str) -> str:
+        """Drop one trailing "s". Plain slicing, no regex escape.
+
+        A word-boundary escape was tried here and kept being written
+        into the file as a literal backspace byte - matching nothing
+        and failing silently. Slicing cannot be corrupted that way,
+        and stripping every "s" would collide "buses" with "business".
+        """
+        return text[:-1] if text.endswith("s") else text
+
+    candidates = [part.strip() for part in value.split("|") if part.strip()]
+    normalised = [(option, norm(option)) for option in options]
+
+    for candidate in candidates:
         target = norm(candidate)
         if not target:
             continue
-        for option in options:
-            if norm(option) == target:
+        for option, option_norm in normalised:
+            if option_norm == target:
                 return option
-        for option in options:
-            if norm(option).startswith(target + " "):
+        for option, option_norm in normalised:
+            if singular(option_norm) == singular(target):
+                return option
+        for option, option_norm in normalised:
+            if option_norm.startswith(target + " "):
                 return option
     return ""
 
