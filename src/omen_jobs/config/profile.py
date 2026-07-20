@@ -162,6 +162,7 @@ class SelfIdentification(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     gender: str = ""
+    pronouns: str = ""          # e.g. "He/Him" - stated, never inferred
     lgbtq: str = ""
     disability: str = ""
     veteran_status: str = ""

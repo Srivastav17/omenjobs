@@ -122,6 +122,10 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     (r"cover\s*letter", "cover_letter"),
     (r"years?\s*(of)?\s*(relevant|total|work)?\s*experience", "years_experience"),
     (r"notice\s*period", "notice_period"),
+    # Before current_company: "a non-compete with your previous or current
+    # employer" contains "current employer" and would otherwise be
+    # answered with the employer's name.
+    (r"non-?compete", "non_compete"),
     (r"current (company|employer|organisation|organization)", "current_company"),
     (r"current (title|role|designation|position)", "current_title"),
     # Words intervene in practice: "expected total annual compensation",
@@ -150,10 +154,12 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     (r"lgbtq|lesbian.*gay.*bisexual|transgender", "lgbtq"),
     (r"nature of disabilit", "disability_nature"),
     (r"disabilit", "disability"),
-    (r"i identify as|gender identity|^gender", "gender"),
+    (r"pronouns", "pronouns"),
+    (r"i identify as|gender identity|^gender|what gender", "gender"),
     (r"veteran", "veteran_status"),
     (r"ethnicit|^race|racial", "ethnicity"),
-    (r"acknowledge|i agree|i consent|consent to", "acknowledgement"),
+    (r"acknowledge|i agree|i consent|consent to|privacy notice"
+     r"|notice at collection|please confirm you consent", "acknowledgement"),
 )
 
 
@@ -233,7 +239,7 @@ def profile_answers(profile: Any) -> dict[str, str]:
         )
 
     for source, keys in (
-        (self_id, ("gender", "lgbtq", "disability", "veteran_status", "ethnicity")),
+        (self_id, ("gender", "pronouns", "lgbtq", "disability", "veteran_status", "ethnicity")),
         (
             screening,
             (
