@@ -10,10 +10,14 @@ from __future__ import annotations
 from functools import cached_property
 from pathlib import Path
 
+from omen_jobs.browser.session import SessionStore
 from omen_jobs.config.profile import UserProfile, load_profile
 from omen_jobs.config.settings import Settings, load_settings
 from omen_jobs.core.logging import configure_logging, get_logger
 from omen_jobs.core.paths import ProjectPaths, resolve_paths
+from omen_jobs.search import SearchService
+from omen_jobs.sites.base import SearchCriteria
+from omen_jobs.sites.registry import build_enabled_plugins
 from omen_jobs.storage.unit_of_work import UnitOfWork
 from omen_jobs.tracker.dashboard import TrackerService
 
@@ -103,6 +107,24 @@ class AppContext:
             daily_limit=self._settings.application.max_per_day,
             high_match_threshold=self._settings.application.min_score_to_apply,
         )
+
+    @cached_property
+    def sessions(self) -> SessionStore:
+        """The store holding saved browser logins, one file per site."""
+        return SessionStore(self._paths.sessions_dir)
+
+    def search_service(self) -> SearchService:
+        """Build a search service over every enabled, implemented site.
+
+        Returns:
+            A :class:`SearchService`. The caller owns it and should
+            ``await`` its ``close()`` when finished.
+        """
+        return SearchService(self.uow, build_enabled_plugins(self._settings))
+
+    def search_criteria(self) -> SearchCriteria:
+        """Build search criteria from the configured search settings."""
+        return SearchCriteria.from_settings(self._settings.search)
 
     @cached_property
     def profile(self) -> UserProfile:

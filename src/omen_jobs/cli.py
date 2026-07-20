@@ -7,7 +7,9 @@ command surface is designed so those slot in without restructuring.
 
 from __future__ import annotations
 
+import asyncio
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -17,9 +19,19 @@ from rich.panel import Panel
 from rich.table import Table
 
 from omen_jobs import __version__
+from omen_jobs.browser.driver import BrowserDriver
+from omen_jobs.browser.login import LOGIN_TARGETS, interactive_login
 from omen_jobs.context import AppContext
 from omen_jobs.core.exceptions import OmenError
 from omen_jobs.core.paths import resolve_paths
+from omen_jobs.search import SearchReport, SearchService
+from omen_jobs.sites.base import SearchCriteria
+from omen_jobs.sites.registry import (
+    PLANNED,
+    PLUGINS,
+    build_enabled_plugins,
+    build_plugin,
+)
 
 app = typer.Typer(
     name="omen",
@@ -29,8 +41,12 @@ app = typer.Typer(
 )
 db_app = typer.Typer(name="db", help="Database inspection and migration.", no_args_is_help=True)
 profile_app = typer.Typer(name="profile", help="User profile inspection.", no_args_is_help=True)
+auth_app = typer.Typer(
+    name="auth", help="Saved browser logins for social sign-in sites.", no_args_is_help=True
+)
 app.add_typer(db_app)
 app.add_typer(profile_app)
+app.add_typer(auth_app)
 
 console = Console()
 error_console = Console(stderr=True)
@@ -141,6 +157,238 @@ def status() -> None:
             breakdown.add_row(name, str(count))
         console.print(breakdown)
 
+    context.close()
+
+
+@app.command()
+def search(
+    site: Annotated[
+        str | None,
+        typer.Option("--site", "-s", help="Search only this site, instead of all enabled ones."),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", "-n", help="Override the per-site result cap."),
+    ] = None,
+) -> None:
+    """Search enabled sites for jobs and store what they return."""
+    context = _load_context()
+    settings = context.settings
+
+    try:
+        if site:
+            plugins = [build_plugin(site, settings)]
+        else:
+            plugins = build_enabled_plugins(settings)
+    except OmenError as exc:
+        error_console.print(f"[bold red]Site error:[/] {exc}")
+        context.close()
+        raise typer.Exit(code=1) from exc
+
+    if not plugins:
+        error_console.print(
+            "[yellow]No searchable sites are enabled.[/] "
+            "Enable one under `sites` in config/config.yaml."
+        )
+        context.close()
+        raise typer.Exit(code=1)
+
+    criteria = context.search_criteria()
+    if limit is not None:
+        criteria = replace(criteria, max_results=limit)
+
+    service = SearchService(context.uow, plugins)
+    names = ", ".join(p.slug for p in plugins)
+    console.print(f"Searching [bold]{names}[/] ...")
+
+    try:
+        report = asyncio.run(_run_search(service, criteria))
+    except OmenError as exc:
+        error_console.print(f"[bold red]Search failed:[/] {exc}")
+        context.close()
+        raise typer.Exit(code=1) from exc
+
+    table = Table(title="Search results", header_style="bold cyan")
+    table.add_column("Site")
+    table.add_column("Found", justify="right")
+    table.add_column("New", justify="right")
+    table.add_column("Status")
+    for result in report.results:
+        table.add_row(
+            result.slug,
+            str(result.found),
+            str(result.new),
+            "[green]ok[/]" if result.ok else f"[red]{result.error}[/]",
+        )
+    console.print(table)
+
+    if report.total_found == 0 and not report.failed_sites:
+        console.print(
+            "\n[yellow]Nothing matched.[/] The ATS sites poll per-company boards, "
+            "so check that `boards` is populated for them in config/config.yaml, "
+            "and that your `search.keywords` are not too narrow."
+        )
+    else:
+        console.print(
+            f"\n[bold]{report.total_new}[/] new of [bold]{report.total_found}[/] "
+            "found. Run [bold]omen status[/] for the dashboard."
+        )
+
+    context.close()
+
+
+async def _run_search(service: SearchService, criteria: SearchCriteria) -> SearchReport:
+    """Run a search and release plugin resources afterwards."""
+    try:
+        return await service.run(criteria)
+    finally:
+        await service.close()
+
+
+@auth_app.command("login")
+def auth_login(
+    site: Annotated[str, typer.Argument(help="Site to log into, e.g. linkedin.")],
+) -> None:
+    """Log into a site by hand and save the session for later runs."""
+    context = _load_context()
+    slug = site.strip().lower()
+
+    if slug not in LOGIN_TARGETS:
+        known = ", ".join(sorted(LOGIN_TARGETS))
+        error_console.print(f"[bold red]No login flow for {slug!r}.[/] Known: {known}")
+        context.close()
+        raise typer.Exit(code=1)
+
+    console.print(
+        Panel(
+            "A browser window will open at the site's login page.\n\n"
+            "Sign in however you normally do - Google, SSO, a password manager, "
+            "a security key. Nothing is typed for you and no password is stored.\n\n"
+            "[bold]When you are fully signed in, come back here and press Enter.[/]",
+            title=f"Logging into {slug}",
+            border_style="cyan",
+        )
+    )
+
+    driver = BrowserDriver.from_settings(
+        context.settings.browser, context.paths.screenshots_dir
+    )
+
+    def wait_for_user() -> None:
+        typer.prompt(
+            "Press Enter once you are signed in",
+            default="",
+            show_default=False,
+            prompt_suffix=" ",
+        )
+
+    try:
+        saved = asyncio.run(
+            interactive_login(
+                slug,
+                driver=driver,
+                store=context.sessions,
+                wait_for_user=wait_for_user,
+            )
+        )
+    except OmenError as exc:
+        error_console.print(f"[bold red]Login failed:[/] {exc}")
+        context.close()
+        raise typer.Exit(code=1) from exc
+
+    if saved:
+        console.print(f"[green]Session saved.[/] {slug} stays logged in for later runs.")
+    else:
+        error_console.print(
+            "[yellow]No session captured.[/] The browser held no cookies, which "
+            "usually means sign-in did not complete. Try again."
+        )
+        context.close()
+        raise typer.Exit(code=1)
+
+    context.close()
+
+
+@auth_app.command("status")
+def auth_status() -> None:
+    """Show which sites have a saved login session."""
+    context = _load_context()
+    store = context.sessions
+
+    table = Table(title="Saved sessions", header_style="bold cyan")
+    table.add_column("Site")
+    table.add_column("Saved")
+    table.add_column("State")
+
+    for slug in sorted(LOGIN_TARGETS):
+        stamp = store.saved_at(slug)
+        if stamp is None:
+            table.add_row(slug, "-", "[dim]not logged in[/]")
+        elif store.is_stale(slug):
+            table.add_row(
+                slug, stamp.strftime("%Y-%m-%d"), "[yellow]stale - log in again[/]"
+            )
+        else:
+            table.add_row(slug, stamp.strftime("%Y-%m-%d"), "[green]active[/]")
+
+    console.print(table)
+    context.close()
+
+
+@auth_app.command("logout")
+def auth_logout(
+    site: Annotated[str, typer.Argument(help="Site whose session to delete.")],
+) -> None:
+    """Delete a saved login session."""
+    context = _load_context()
+    if context.sessions.delete(site.strip().lower()):
+        console.print(f"[green]Deleted[/] the saved session for {site}.")
+    else:
+        console.print(f"No saved session for {site}.")
+    context.close()
+
+
+@app.command()
+def sites() -> None:
+    """List site plugins and what each one can do."""
+    context = _load_context()
+    settings = context.settings
+
+    table = Table(title="Sites", header_style="bold cyan")
+    table.add_column("Site")
+    table.add_column("Enabled")
+    table.add_column("Discovery")
+    table.add_column("Boards", justify="right")
+    table.add_column("Login")
+
+    for slug in sorted(set(PLUGINS) | set(PLANNED) | set(settings.sites)):
+        site_config = settings.site(slug)
+        enabled = "[green]yes[/]" if site_config.enabled else "[dim]no[/]"
+
+        plugin_class = PLUGINS.get(slug)
+        if plugin_class is None:
+            discovery = "[yellow]not built yet[/]"
+            boards = "-"
+            login = "-"
+        else:
+            caps = plugin_class.capabilities
+            discovery = "[green]API[/]" if not caps.needs_browser else "browser"
+            if caps.board_based:
+                count = len(site_config.boards)
+                boards = (
+                    str(count) if count else "[red]0 - none configured[/]"
+                )
+            else:
+                boards = "n/a"
+            login = "required" if caps.needs_login else "not needed"
+
+        table.add_row(slug, enabled, discovery, boards, login)
+
+    console.print(table)
+    console.print(
+        "\n[dim]Greenhouse, Lever, and Ashby host one board per company and have "
+        "no global search. Add company slugs under `sites.<name>.boards`.[/]"
+    )
     context.close()
 
 

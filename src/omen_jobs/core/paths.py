@@ -42,6 +42,7 @@ class ProjectPaths:
     logs_dir: Path
     screenshots_dir: Path
     cookies_dir: Path
+    sessions_dir: Path
     generated_dir: Path
     browser_profile_dir: Path
 
@@ -52,6 +53,7 @@ class ProjectPaths:
             self.logs_dir,
             self.screenshots_dir,
             self.cookies_dir,
+            self.sessions_dir,
             self.generated_dir,
             self.browser_profile_dir,
         ):
@@ -89,6 +91,7 @@ def resolve_paths(root: Path | None = None) -> ProjectPaths:
         logs_dir=data / "logs",
         screenshots_dir=data / "screenshots",
         cookies_dir=data / "cookies",
+        sessions_dir=data / "sessions",
         generated_dir=data / "generated",
         browser_profile_dir=data / "browser-profile",
     )

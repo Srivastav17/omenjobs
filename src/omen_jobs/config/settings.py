@@ -92,6 +92,23 @@ class SiteSettings(BaseModel):
 
     enabled: bool = False
     submit_mode: SubmitMode | None = None
+    # Company board slugs, for the ATS sites. Greenhouse, Lever, and Ashby
+    # host one board per company and publish no global search index, so
+    # discovery there means polling a list of employers you care about.
+    boards: list[str] = Field(default_factory=list)
+
+    @field_validator("boards")
+    @classmethod
+    def _normalise_boards(cls, value: list[str]) -> list[str]:
+        """Lowercase and de-duplicate board slugs, preserving order."""
+        seen: set[str] = set()
+        result: list[str] = []
+        for item in value:
+            slug = item.strip().lower()
+            if slug and slug not in seen:
+                seen.add(slug)
+                result.append(slug)
+        return result
 
 
 class AIModelRoutes(BaseModel):

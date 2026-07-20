@@ -1,14 +1,28 @@
 # OMEN Jobs
 
-A local-first AI job search and application assistant. Everything runs on
-your machine: SQLite for storage, Ollama for inference, Playwright for the
-browser. Nothing is sent to a third-party service.
+An AI job search and application assistant that runs on your machine.
+SQLite for storage, Playwright for the browser, and your choice of AI
+provider.
+
+**On privacy:** by default, job descriptions and resume content are sent
+to OpenAI for scoring and tailoring. Set `ai.provider: ollama` to keep
+every token local instead — the seam is there and both are supported, but
+the default is not private. Your data never goes anywhere else: storage,
+logs, and sessions are all local files.
 
 ## Status
 
 **Phase 1 complete** — configuration, logging, storage, domain models,
-tracking, and CLI. No browser or AI layer yet; those arrive in later phases
-and plug into the seams built here.
+tracking, and CLI.
+
+**Phase 2 complete** — job discovery. Greenhouse, Lever, and Ashby are
+searchable through their public JSON APIs; the browser layer and persisted
+social logins are built and ready for the sites that need them.
+
+**Not built yet** — the AI layer (scoring, resume tailoring) and
+application submission. `ai.*` config is validated but nothing calls it.
+LinkedIn, Indeed, and Naukri discovery is stubbed out pending their
+browser adapters.
 
 ## Setup
 
@@ -34,11 +48,58 @@ Put your master resume at `config/resume.md` (or point
 |---|---|
 | `omen init` | Create directories, migrate the database, check setup |
 | `omen status` | Dashboard: jobs, applications, quota |
+| `omen search` | Search enabled sites and store what they return |
+| `omen sites` | List site plugins and what each one can do |
 | `omen config` | Show effective configuration after all overrides |
+| `omen auth login <site>` | Sign in by hand once; save the session |
+| `omen auth status` | Which sites have a live saved session |
+| `omen auth logout <site>` | Delete a saved session |
 | `omen db status` | Database location, tables, row counts, migrations |
 | `omen db migrate` | Apply pending migrations |
 | `omen profile show` | Display the loaded user profile |
 | `omen profile validate` | Validate a profile file |
+
+## Job discovery
+
+Greenhouse, Lever, and Ashby publish their listings as public JSON, so
+discovery on those sites needs no browser at all.
+
+**They host one board per company and have no global search.** There is no
+"search Greenhouse for Python jobs" endpoint — only "list every job at
+this company." So you tell OMEN which employers to watch:
+
+```yaml
+sites:
+  greenhouse:
+    enabled: true
+    boards: ["stripe", "figma"]
+```
+
+The board slug is the last path segment of the company's careers URL
+(`job-boards.greenhouse.io/stripe` → `stripe`). OMEN polls each board
+concurrently and filters locally using your `search` settings. A board
+that 404s is logged and skipped rather than failing the run.
+
+With no boards configured, these sites have nothing to search — which is
+why a fresh `omen search` returns zero until you add some.
+
+## Logging into LinkedIn, Indeed, and Naukri
+
+These use social sign-in, so there is no password for OMEN to submit even
+in principle. Instead you log in once by hand:
+
+```powershell
+omen auth login linkedin
+```
+
+A real browser opens. Sign in however you normally do — Google, SSO, a
+password manager, a hardware key — then press Enter. The session is saved
+to `data/sessions/<site>.json` and replayed on later runs. No credential
+ever enters this project.
+
+That session file is sensitive: anyone holding it can act as you on that
+site until it expires. It lives under gitignored `data/`, and `omen auth
+status` will tell you when one has gone stale.
 
 ## Architecture
 
@@ -48,7 +109,10 @@ src/omen_jobs/
   config/      settings (YAML + .env + env vars) and user profile
   models/      domain models: Job, Application, Document, JobAnalysis
   storage/     SQLite, migrations, repositories, unit of work
+  browser/     Playwright driver, persisted sessions, interactive login
+  sites/       job source plugins and the registry that builds them
   tracker/     dashboard aggregation, daily quota enforcement
+  search.py    runs site plugins and persists what they find
   context.py   composition root - wires everything together
   cli.py       Typer command surface
 ```
@@ -78,6 +142,14 @@ Highest first: explicit arguments → environment variables → `.env` →
 - **`InterventionRequired` is a first-class outcome, not an error.**
   CAPTCHA, MFA, an unknown field, or a validation error stops the run,
   preserves state, and hands control back to you.
+- **A site that fails never fails the run.** A dead company board, a 500,
+  or a plugin bug is recorded in the search report and skipped. Partial
+  results from four sites beat no results because the fifth was down.
+- **Postings arrive already extracted.** Every ATS board returns the full
+  description with the listing, so a search yields jobs ready to analyse
+  rather than a second round of fetches.
+- **Undated postings are kept.** Some boards omit the publish date, and
+  discarding those would silently lose an entire source.
 
 ### Submission policy
 

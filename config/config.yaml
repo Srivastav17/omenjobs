@@ -35,16 +35,29 @@ application:
   pause_before_submit: true
 
 sites:
-  # Phase 1 targets: clean forms, public job APIs, no anti-automation.
+  # These three publish public JSON APIs, so discovery needs no browser.
+  #
+  # IMPORTANT: they host one board per company and have NO global search.
+  # "Search Greenhouse for Python jobs" is not something the API offers.
+  # List the companies you want to track under `boards` and OMEN polls
+  # each board and filters locally using the `search` section above.
+  #
+  # The board slug is the last path segment of the company's careers URL:
+  #   job-boards.greenhouse.io/stripe    -> stripe
+  #   jobs.lever.co/shieldai             -> shieldai
+  #   jobs.ashbyhq.com/ramp              -> ramp
   greenhouse:
     enabled: true
     submit_mode: "auto_after_review"
+    boards: []
   lever:
     enabled: true
     submit_mode: "auto_after_review"
+    boards: []
   ashby:
     enabled: true
     submit_mode: "auto_after_review"
+    boards: []
   # Big boards: discovery works well; submission is assisted by default
   # because automated submission conflicts with their terms of service.
   linkedin:
