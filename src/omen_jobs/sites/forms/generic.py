@@ -424,7 +424,10 @@ async def fill_combobox(target: Any, locator: Any, value: str) -> None:
     """
     await locator.click()
     await target.wait_for_timeout(350)
-    await locator.type(value, delay=35)
+    # Typing filters the list. Only the first alternative is typed - the
+    # others are matched against whatever the filter leaves, and a broad
+    # fallback like "Other" would filter everything else away.
+    await locator.type(_candidates(value)[0] if _candidates(value) else value, delay=35)
     await target.wait_for_timeout(700)
 
     # Scope the options to THIS control's own listbox. A page-wide
@@ -510,6 +513,24 @@ def _kind_for(entry: dict[str, Any]) -> FieldKind:
     }.get(input_type, FieldKind.UNKNOWN)
 
 
+def _candidates(value: str) -> list[str]:
+    """Split a recorded answer into acceptable alternatives, best first.
+
+    Forms word the same choice differently - "Company Website" here,
+    "Company site" there, only "Other" somewhere else. Writing the profile
+    value as ``Company Website|LinkedIn|Other`` lets one recorded answer
+    satisfy all of them, instead of the field silently staying empty
+    because the exact wording was absent.
+
+    Args:
+        value: A recorded answer, optionally pipe-separated.
+
+    Returns:
+        The alternatives in preference order.
+    """
+    return [part.strip() for part in value.split("|") if part.strip()]
+
+
 def _closest_option(options: list[str], value: str) -> str | None:
     """Find the option a recorded answer corresponds to.
 
@@ -520,17 +541,19 @@ def _closest_option(options: list[str], value: str) -> str | None:
     def norm(text: str) -> str:
         return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
 
-    target = norm(value)
-    if not target:
-        return None
-
-    for option in options:
-        if norm(option) == target:
-            return option
-    for option in options:
-        normalised = norm(option)
-        if normalised.startswith(target + " ") or normalised == target:
-            return option
+    # Each alternative is tried in turn, exact match before prefix, so a
+    # form offering only "Other" still gets answered when the profile
+    # lists it as a fallback.
+    for candidate in _candidates(value):
+        target = norm(candidate)
+        if not target:
+            continue
+        for option in options:
+            if norm(option) == target:
+                return option
+        for option in options:
+            if norm(option).startswith(target + " "):
+                return option
     return None
 
 

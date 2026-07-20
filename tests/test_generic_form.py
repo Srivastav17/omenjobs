@@ -206,3 +206,32 @@ def test_a_submit_button_is_never_filled() -> None:
     )
     assert not any("submit" in e.field.selector for e in plan_for([submit]).entries)
     assert plan  # the ordinary field still plans normally
+
+
+# --- Alternative answers --------------------------------------------------
+
+
+def test_alternatives_let_one_answer_fit_many_forms() -> None:
+    """Forms offer different sets for the same question.
+
+    "How did you hear about us" is Company Website on one form, only
+    LinkedIn and Other on the next. A pipe-separated preference list
+    satisfies both instead of the field silently staying empty.
+    """
+    recorded = "Company Website|LinkedIn|Other"
+    assert _closest_option(["LinkedIn", "Indeed"], recorded) == "LinkedIn"
+    assert _closest_option(["Company Website", "Glassdoor"], recorded) == "Company Website"
+    assert _closest_option(["Referral", "Other"], recorded) == "Other"
+
+
+def test_alternatives_are_tried_in_order() -> None:
+    """The first listed alternative wins when several are offered."""
+    assert (
+        _closest_option(["Other", "LinkedIn", "Company Website"], "Company Website|LinkedIn")
+        == "Company Website"
+    )
+
+
+def test_no_alternative_matching_is_still_refused() -> None:
+    """A list of alternatives is not licence to pick anything."""
+    assert _closest_option(["Carrier pigeon"], "Company Website|LinkedIn") is None
