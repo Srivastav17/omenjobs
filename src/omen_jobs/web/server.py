@@ -35,6 +35,53 @@ if TYPE_CHECKING:  # pragma: no cover
 log = get_logger(__name__)
 
 
+SHORT_TITLES = (
+    ("principal product manager", "Principal-PM"),
+    ("senior product manager", "Senior-PM"),
+    ("lead product manager", "Lead-PM"),
+    ("group product manager", "Group-PM"),
+    ("associate director", "Assoc-Director-PM"),
+    ("director of product", "Director-Product"),
+    ("director product management", "Director-PM"),
+    ("head of product", "Head-of-Product"),
+    ("product manager", "PM"),
+    ("product lead", "Product-Lead"),
+)
+
+
+def _attachment_name(profile: Any, job: Any) -> str:
+    """Build the filename an employer will see.
+
+    Generated filenames carry the full job title and a version suffix,
+    which is useful on disk and far too long in an upload box - Phenom
+    rejected one outright with "File name is too long".
+
+    The name a recruiter sees should say who it is, where it was sent,
+    and for what: "Gaurav-Phenom-Principal-PM.pdf".
+    """
+    import re
+
+    first = (getattr(getattr(profile, "personal", None), "first_name", "") or "Resume")
+
+    company = re.sub(r"[^A-Za-z0-9]+", "-", str(getattr(job, "company", "") or "")).strip("-")
+    company = re.sub(r"-(Inc|Ltd|Limited|LLC|Pvt|Private|India|Global|Technologies)$", "", company, flags=re.I)
+
+    title = str(getattr(job, "title", "") or "").lower()
+    role = ""
+    for needle, short in SHORT_TITLES:
+        if needle in title:
+            role = short
+            break
+    if not role and title:
+        # Unknown title: keep the first three words and drop any req id.
+        words = [w for w in re.findall(r"[A-Za-z]+", title) if len(w) > 1][:3]
+        role = "-".join(w.capitalize() for w in words)
+
+    parts = [p for p in (first, company, role) if p]
+    name = "-".join(parts)[:60]
+    return f"{name}.pdf" if name else "Resume.pdf"
+
+
 def collect_rows(uow: UnitOfWork) -> list[tuple[Job, JobAnalysis | None]]:
     """Load every job with its latest analysis, best score first.
 
@@ -255,7 +302,9 @@ class _Handler(BaseHTTPRequestHandler):
         wanted = (params.get("job") or [""])[0]
 
         path = None
+        job = None
         if wanted.isdigit():
+            job = self.context.uow.jobs.get(int(wanted))
             documents = self.context.uow.documents.list_for_job(int(wanted))
             if documents:
                 newest = max(documents, key=lambda d: d.version)
@@ -272,12 +321,16 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/pdf")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("X-Omen-Filename", path.name)
+        self.send_header("X-Omen-Filename", _attachment_name(self.context.profile, job))
         self._cors()
         self.send_header("Access-Control-Expose-Headers", "X-Omen-Filename")
         self.end_headers()
         self.wfile.write(data)
-        log.info("web.resume_served", name=path.name, bytes=len(data))
+        log.info(
+            "web.resume_served",
+            name=_attachment_name(self.context.profile, job),
+            bytes=len(data),
+        )
 
     def _latest_resume_path(self) -> str:
         """Return the newest generated resume, or "" if none exists."""
