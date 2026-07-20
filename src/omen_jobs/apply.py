@@ -256,7 +256,16 @@ class ApplyService:
             # missing.
             await page.wait_for_timeout(3000)
 
-            fields = await adapter.discover(page)
+            # Companies hosting the posting on their own careers site
+            # embed the Greenhouse form in an iframe, so the form lives one
+            # frame down from the page we navigated to.
+            target = (
+                adapter.form_frame(page) if hasattr(adapter, "form_frame") else page
+            )
+            if hasattr(adapter, "reveal_form"):
+                await adapter.reveal_form(target)
+
+            fields = await adapter.discover(target)
             captcha = await adapter.has_captcha(page)
             plan = adapter.plan(
                 fields,
@@ -264,9 +273,21 @@ class ApplyService:
                 resume_path=packet.resume_path,
                 captcha_present=captcha,
             )
-            failures = await adapter.apply_plan(page, plan)
+            failures = await adapter.apply_plan(target, plan)
 
             screenshot = await driver.capture_failure(page, f"{packet.job.site}-filled")
+
+            if not plan.entries and plan.blockers:
+                # Nothing was filled and something is wrong with the page.
+                # Telling the user the form is ready would send them to a
+                # browser window with nothing in it.
+                raise InterventionRequired(
+                    plan.blockers[0],
+                    reason=InterventionReason.UNEXPECTED_LAYOUT,
+                    job_id=packet.job.id,
+                    url=packet.job.url,
+                    screenshot=str(screenshot) if screenshot else None,
+                )
 
             if packet.application is not None:
                 packet.application.status = ApplicationStatus.FORM_FILLED

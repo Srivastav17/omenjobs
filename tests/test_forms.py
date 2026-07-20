@@ -263,3 +263,16 @@ def test_optional_unmapped_fields_do_not_block() -> None:
     )
     assert plan.can_submit
     assert plan.unmapped
+
+
+def test_a_page_with_no_form_is_a_blocker() -> None:
+    """Several companies point their board URL at a marketing page.
+
+    Reporting "filled 0 of 0" as success would tell the user the form is
+    ready when nothing was found at all, and send them to an empty
+    browser window.
+    """
+    plan = plan_for([])
+    assert plan.blockers
+    assert not plan.can_submit
+    assert "careers landing page" in plan.blockers[0]

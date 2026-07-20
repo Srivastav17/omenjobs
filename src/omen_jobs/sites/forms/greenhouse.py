@@ -119,6 +119,82 @@ class GreenhouseForm:
             )
         return fields
 
+    @staticmethod
+    def form_frame(page: Page) -> Any:
+        """Return the frame that actually holds the application form.
+
+        Companies who host the posting on their own careers site embed
+        Greenhouse in an iframe. Querying only the main frame finds
+        nothing and reports a page with no form, when the form is right
+        there one frame down.
+
+        Args:
+            page: The page at the posting URL.
+
+        Returns:
+            The Greenhouse embed frame, or the page itself when the form
+            is hosted directly.
+        """
+        for frame in page.frames:
+            url = (frame.url or "").lower()
+            if "greenhouse.io" in url and ("embed" in url or "job_app" in url):
+                log.info("form.frame_found", url=frame.url[:80])
+                return frame
+        return page
+
+    async def reveal_form(self, page: Page) -> bool:
+        """Click through to the form when the landing page hides it.
+
+        Companies that host the posting on their own site show the job
+        description with an "Apply" button, and only render the form after
+        it is clicked. Without this the discovery step finds nothing and
+        reports a page with no form, when the form is one click away.
+
+        Args:
+            page: A page at the posting URL.
+
+        Returns:
+            ``True`` if a form became visible.
+        """
+        if await self._has_form(page):
+            return True
+
+        for selector in (
+            "a:has-text('Apply')",
+            "button:has-text('Apply')",
+            "[class*=apply] a",
+            "[id*=apply] a",
+        ):
+            try:
+                candidate = page.locator(selector).first
+                if not await candidate.count():
+                    continue
+                await candidate.click(timeout=5000)
+                # The click either navigates or expands a section; both
+                # need a moment before the fields exist.
+                await page.wait_for_timeout(2500)
+                if await self._has_form(page):
+                    log.info("form.revealed", site=self.slug, via=selector)
+                    return True
+            except Exception as exc:
+                log.debug("form.reveal_failed", selector=selector, error=str(exc))
+
+        return False
+
+    @staticmethod
+    async def _has_form(page: Page) -> bool:
+        """Whether the page currently shows recognisable form fields."""
+        try:
+            return bool(
+                await page.evaluate(
+                    "() => !!document.querySelector("
+                    "'#first_name, #email, input[name=first_name], "
+                    "input[autocomplete=given-name]')"
+                )
+            )
+        except Exception:
+            return False
+
     async def has_captcha(self, page: Page) -> bool:
         """Whether the page presents a CAPTCHA."""
         try:
@@ -150,6 +226,18 @@ class GreenhouseForm:
         """
         plan = FillPlan()
         answers = _profile_answers(profile)
+
+        # No fields at all means this is not an application form. Several
+        # companies point their board URL at a marketing careers page, and
+        # reporting "filled 0 of 0" as success would tell the user the
+        # form is ready when nothing was even found.
+        if not fields:
+            plan.blockers.append(
+                "No application form was found on this page. It is probably a "
+                "careers landing page rather than the posting itself - open the "
+                "URL and find the real 'Apply' link."
+            )
+            return plan
 
         for field in fields:
             element_id = field.selector.lstrip("#")
