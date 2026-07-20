@@ -30,9 +30,10 @@ search:
   work_modes: ["remote", "hybrid", "onsite"]
   preferred_companies: []
   blocked_companies: []
-  # ATS postings stay open for months - a 90-day-old listing is often
-  # still accepting applications. 30 was hiding live Hyderabad PM roles.
-  posted_within_days: 90
+  # One week. Fresh postings get read by a human sooner and have fewer
+  # applicants ahead of you. Widen this if the pipeline runs dry - ATS
+  # listings stay open for months, so a 90-day window is also defensible.
+  posted_within_days: 7
   max_results_per_site: 50
 
 application:

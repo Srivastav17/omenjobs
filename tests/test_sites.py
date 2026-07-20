@@ -422,15 +422,22 @@ async def test_blocked_companies_are_excluded(criteria: SearchCriteria) -> None:
 
 
 def test_registry_lists_the_implemented_sites() -> None:
-    """The three ATS plugins are available."""
-    assert available_sites() == ["ashby", "greenhouse", "lever"]
+    """The ATS plugins plus LinkedIn are available."""
+    assert available_sites() == ["ashby", "greenhouse", "lever", "linkedin"]
 
 
 def test_building_a_planned_site_explains_the_gap(settings: Any) -> None:
     """An unimplemented site says why, rather than "unknown site"."""
     with pytest.raises(SiteError) as exc_info:
-        build_plugin("linkedin", settings)
+        build_plugin("naukri", settings)
     assert "not implemented" in str(exc_info.value).lower()
+
+
+def test_linkedin_is_not_board_based(settings: Any) -> None:
+    """LinkedIn has a search index, so it needs no company board list."""
+    plugin = build_plugin("linkedin", settings)
+    assert not plugin.capabilities.board_based
+    assert not plugin.capabilities.needs_login
 
 
 def test_building_an_unknown_site_lists_the_options(settings: Any) -> None:
