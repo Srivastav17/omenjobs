@@ -6,20 +6,34 @@
 #   OMEN_AI__MODELS__ANALYSIS=qwen3:4b
 
 search:
+  # A job matches if ANY keyword appears in its title or description, so
+  # these are deliberately broad. Narrow them if the results get noisy.
   keywords:
-    - "Python Developer"
-    - "Backend Engineer"
+    - "Product Manager"
+    - "Senior Product Manager"
+    - "Lead Product Manager"
+    - "Group Product Manager"
+    - "Principal Product Manager"
+    - "Director of Product"
+    - "Head of Product"
+    - "AI Product Manager"
+    - "Product Lead"
   locations:
+    - "Hyderabad"
     - "Bengaluru"
+    - "Bangalore"
+    - "India"
     - "Remote"
-  experience_years: 3
+  experience_years: 18
   min_salary: 0
   currency: "INR"
   # Any of: remote, hybrid, onsite
   work_modes: ["remote", "hybrid", "onsite"]
   preferred_companies: []
   blocked_companies: []
-  posted_within_days: 30
+  # ATS postings stay open for months - a 90-day-old listing is often
+  # still accepting applications. 30 was hiding live Hyderabad PM roles.
+  posted_within_days: 90
   max_results_per_site: 50
 
 application:
@@ -46,18 +60,68 @@ sites:
   #   job-boards.greenhouse.io/stripe    -> stripe
   #   jobs.lever.co/shieldai             -> shieldai
   #   jobs.ashbyhq.com/ramp              -> ramp
+  #
+  # Every board below was probed and confirmed live. Companies that run
+  # their own ATS are NOT here and cannot be - see the note at the end.
   greenhouse:
     enabled: true
     submit_mode: "auto_after_review"
-    boards: []
+    boards:
+      # --- Hyderabad-based B2B SaaS: the strongest fit ---
+      - zenoti          # Hyderabad HQ, Lead PM roles open
+      - highradius      # Hyderabad HQ, Senior PM roles open
+      # --- HR tech reachable on Greenhouse ---
+      - remotecom       # Remote.com - HRIS/payroll
+      - gusto
+      - checkr
+      - cultureamp
+      - lattice
+      - seekout
+      - degreed
+      - greenhouse      # Greenhouse itself
+      # --- India B2B SaaS ---
+      - postman
+      - phonepe
+      - druva
+      # --- Global B2B SaaS with India presence ---
+      - okta
+      - gitlab
+      - twilio
+      - stripe
+      - databricks
+      - datadog
+      - mongodb
+      - cloudflare
+      - elastic
+      - figma
+      - asana
+      - airtable
   lever:
     enabled: true
     submit_mode: "auto_after_review"
-    boards: []
+    boards:
+      - meesho
+      - mindtickle
+      - zeta
   ashby:
     enabled: true
     submit_mode: "auto_after_review"
-    boards: []
+    boards:
+      # --- HR tech ---
+      - ashby           # Ashby itself
+      - docebo
+      - leapsome
+      - beamery
+      # --- B2B SaaS ---
+      - atlan           # India
+      - confluent
+      - snowflake
+      - notion
+      - ramp
+      - plaid
+      - miro
+      - zapier
+      - openai
   # Big boards: discovery works well; submission is assisted by default
   # because automated submission conflicts with their terms of service.
   linkedin:

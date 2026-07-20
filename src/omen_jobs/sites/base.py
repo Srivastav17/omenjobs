@@ -12,12 +12,19 @@ application forms need a browser.
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from omen_jobs.core.clock import utcnow
 from omen_jobs.models.job import Job, WorkMode
+
+# Remainders that still mean "remote from anywhere" once the word
+# "remote" is stripped out, rather than naming a restricting region.
+_GLOBAL_REMOTE_WORDS = frozenset(
+    {"global", "globally", "worldwide", "anywhere", "any", "fully", "full time", "n a"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,28 +66,44 @@ class SearchCriteria:
             blocked_companies=tuple(getattr(search, "blocked_companies", ())),
         )
 
-    def matches_keyword(self, *fields: str) -> bool:
-        """Whether any keyword appears in any of the given fields.
+    def matches_keyword(self, title: str, description: str = "") -> bool:
+        """Whether the posting's title matches a configured keyword.
 
-        With no keywords configured, everything matches - an empty filter
+        Only the title is matched, deliberately. Keywords here are role
+        names, and almost every engineering job description mentions
+        "product manager" somewhere - matching the body turns a search
+        for PM roles into a search for jobs that work alongside one.
+
+        With no keywords configured, everything matches: an empty filter
         is "no filter", not "match nothing".
 
         Args:
-            fields: Text to search, typically title and description.
+            title: The posting's title.
+            description: Unused; accepted so callers need not care.
 
         Returns:
             ``True`` if the posting passes the keyword filter.
         """
         if not self.keywords:
             return True
-        haystack = " ".join(fields).lower()
+        haystack = title.lower()
         return any(kw.strip().lower() in haystack for kw in self.keywords if kw.strip())
 
     def matches_location(self, location: str) -> bool:
         """Whether the location passes the filter.
 
-        ``remote`` is treated as matching any configured location, since a
-        remote posting is available from wherever the user is.
+        Remote is handled by region rather than as a blanket pass. A role
+        advertised as "Remote - US" is not open to someone who cannot work
+        in the US, and treating every remote posting as a match fills the
+        database with jobs that cannot be applied to.
+
+        The rules, in order:
+
+        - A remote posting naming no region ("Remote", "Remote Global") is
+          open to anyone and passes.
+        - A remote posting naming a region passes only if that region is
+          one the user listed.
+        - A non-remote posting passes on a plain substring match.
 
         Args:
             location: The posting's location string.
@@ -90,10 +113,23 @@ class SearchCriteria:
         """
         if not self.locations:
             return True
+
         needle = location.lower()
+        wanted = [loc.strip().lower() for loc in self.locations if loc.strip()]
+
         if "remote" in needle:
-            return True
-        return any(loc.strip().lower() in needle for loc in self.locations if loc.strip())
+            # Strip the word itself so "Remote" alone reads as regionless.
+            remainder = re.sub(r"\bremote\b", " ", needle)
+            remainder = re.sub(r"[^a-z]+", " ", remainder).strip()
+            if not remainder or remainder in _GLOBAL_REMOTE_WORDS:
+                return True
+            # "Remote" in the user's own list is a work mode, not a place.
+            # Leaving it in would substring-match every regional remote
+            # posting and defeat the whole check.
+            regions = [loc for loc in wanted if loc != "remote"]
+            return any(loc in needle for loc in regions)
+
+        return any(loc in needle for loc in wanted)
 
     def is_blocked(self, company: str) -> bool:
         """Whether the company appears on the block list."""

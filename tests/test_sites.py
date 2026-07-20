@@ -121,7 +121,10 @@ def criteria() -> SearchCriteria:
     """Criteria matching the sample payloads."""
     return SearchCriteria(
         keywords=("backend",),
-        locations=("Bengaluru",),
+        # "India" is listed alongside the city because a posting advertised
+        # as "Remote (India)" states a region, and the region filter
+        # compares against exactly what the user configured.
+        locations=("Bengaluru", "India"),
         posted_within_days=30,
         max_results=50,
     )
@@ -325,6 +328,65 @@ def test_naive_timestamps_do_not_raise() -> None:
     assert SearchCriteria(posted_within_days=30).is_fresh(recent)
 
 
+@pytest.mark.parametrize(
+    "location",
+    [
+        "Remote - US",
+        "Remote, United States",
+        "Remote-EMEA",
+        "Remote, Canada; Remote, US",
+        "MX-Mexico-Remote",
+        "Remote, Turkey",
+        "Remote, Ireland",
+        "Remote-Iberia",
+    ],
+)
+def test_region_locked_remote_is_rejected(location: str) -> None:
+    """A US-only remote role is not open to someone based in India.
+
+    Treating every remote posting as a match filled the database with
+    roles that could not be applied to without work authorisation
+    elsewhere.
+    """
+    india = SearchCriteria(locations=("Hyderabad", "Bengaluru", "India", "Remote"))
+    assert not india.matches_location(location)
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["Remote", "Remote Global", "Remote - India", "Hyderabad, Telangana, India"],
+)
+def test_reachable_locations_are_accepted(location: str) -> None:
+    """Regionless remote, matching-region remote, and home cities pass."""
+    india = SearchCriteria(locations=("Hyderabad", "Bengaluru", "India", "Remote"))
+    assert india.matches_location(location)
+
+
+def test_remote_in_the_user_list_is_a_mode_not_a_region() -> None:
+    """"Remote" configured as a location must not match every remote job.
+
+    It is a work mode. Left in the region comparison it substring-matched
+    "Remote - US" and defeated the whole check.
+    """
+    criteria = SearchCriteria(locations=("India", "Remote"))
+    assert not criteria.matches_location("Remote - US")
+    assert criteria.matches_location("Remote - India")
+
+
+def test_keywords_match_the_title_not_the_description() -> None:
+    """An engineering role that merely mentions a PM must not match.
+
+    Nearly every engineering description says "work with the product
+    manager", so matching the body turned a PM search into a search for
+    jobs that sit next to one.
+    """
+    criteria = SearchCriteria(keywords=("Product Manager",))
+    body = "You will partner with the Product Manager and design daily."
+    assert not criteria.matches_keyword("Staff Software Engineer", body)
+    assert not criteria.matches_keyword("Quality Analyst", body)
+    assert criteria.matches_keyword("Senior Product Manager", "")
+
+
 def test_empty_filters_match_everything() -> None:
     """An unset filter means "no filter", not "match nothing"."""
     wide = SearchCriteria()
@@ -332,10 +394,16 @@ def test_empty_filters_match_everything() -> None:
     assert wide.matches_location("Reykjavik")
 
 
-def test_remote_postings_pass_any_location_filter() -> None:
-    """A remote job is available wherever the user happens to be."""
+def test_regionless_remote_passes_any_location_filter() -> None:
+    """Remote with no region stated is open to anyone and passes.
+
+    A region-locked remote posting is a different case and is covered by
+    ``test_region_locked_remote_is_rejected``.
+    """
     picky = SearchCriteria(locations=("Bengaluru",))
-    assert picky.matches_location("Remote (US)")
+    assert picky.matches_location("Remote")
+    assert picky.matches_location("Remote Global")
+    assert not picky.matches_location("Remote (US)")
     assert not picky.matches_location("Warsaw, Poland")
 
 
