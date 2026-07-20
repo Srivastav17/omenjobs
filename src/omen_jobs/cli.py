@@ -483,14 +483,22 @@ async def _run_tailoring(service: Any, jobs: list[Any]) -> list[Any]:
 @app.command()
 def apply(
     job_id: Annotated[int, typer.Option("--job", "-j", help="Job id to apply to.")],
+    fill: Annotated[
+        bool,
+        typer.Option(
+            "--fill",
+            help="Drive a browser and fill the form, where the site is supported.",
+        ),
+    ] = False,
     open_browser: Annotated[
         bool, typer.Option("--open/--no-open", help="Open the posting in a browser.")
     ] = True,
 ) -> None:
-    """Stage an application: open the posting with everything prepared.
+    """Stage an application, optionally filling the form for you.
 
-    Nothing is filled in and nothing is submitted for you. You review the
-    form, attach the resume, and click submit yourself.
+    Nothing is ever submitted for you. With --fill the form is populated
+    and the browser handed over; you check every value, complete anything
+    left blank, and click submit yourself.
     """
     context = _load_context()
 
@@ -543,7 +551,56 @@ def apply(
         "You fill the form and click submit.[/]"
     )
 
-    if open_browser:
+    if fill:
+        driver = BrowserDriver.from_settings(
+            context.settings.browser, context.paths.screenshots_dir
+        )
+
+        def wait_for_user() -> None:
+            typer.prompt(
+                "\nFinish the form in the browser, then press Enter",
+                default="",
+                show_default=False,
+                prompt_suffix=" ",
+            )
+
+        console.print("\nOpening the form and filling what it can ...")
+        try:
+            outcome = asyncio.run(
+                service.fill(packet, driver=driver, wait_for_user=wait_for_user)
+            )
+        except OmenError as exc:
+            error_console.print(f"[bold red]Could not fill the form:[/] {exc}")
+            context.close()
+            raise typer.Exit(code=1) from exc
+
+        filled = Table(title="Filled for you", header_style="bold cyan")
+        filled.add_column("Field")
+        filled.add_column("Value")
+        for entry in outcome.plan.entries:
+            value = entry.value
+            if len(value) > 46:
+                value = "..." + value[-43:]
+            filled.add_row(entry.field.label or entry.field.selector, value)
+        console.print()
+        console.print(filled)
+
+        if outcome.plan.unmapped:
+            console.print("\n[bold]Left for you[/] (no confident answer available):")
+            for field_ in outcome.plan.unmapped:
+                mark = "[red]required[/]" if field_.required else "[dim]optional[/]"
+                console.print(f"  {mark} {field_.label or field_.selector}")
+
+        for failure in outcome.failures:
+            error_console.print(f"[yellow]Could not fill:[/] {failure}")
+
+        for blocker in outcome.plan.blockers:
+            console.print(f"\n[bold yellow]Stopped here:[/] {blocker}")
+
+        if outcome.screenshot:
+            console.print(f"\n[dim]Screenshot of the filled form: {outcome.screenshot}[/]")
+
+    elif open_browser:
         import webbrowser
 
         webbrowser.open(job.url)

@@ -20,13 +20,49 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from omen_jobs.core.exceptions import InterventionReason, InterventionRequired
+from omen_jobs.core.exceptions import (
+    InterventionReason,
+    InterventionRequired,
+    SiteError,
+)
 from omen_jobs.core.logging import get_logger
 from omen_jobs.models.application import Application, ApplicationStatus, SubmitMode
 from omen_jobs.models.job import Job, JobStatus
+from omen_jobs.sites.forms import FORM_ADAPTERS
+from omen_jobs.sites.forms.base import FillPlan
 from omen_jobs.storage.unit_of_work import UnitOfWork
 
 log = get_logger(__name__)
+
+
+@dataclass(slots=True)
+class FillOutcome:
+    """What a form-filling run achieved.
+
+    Args:
+        plan: What was intended, including what could not be mapped.
+        failures: Fields that refused their value.
+        screenshot: The filled form, captured before handing over.
+        final_url: Where the browser ended up, which is the only hint
+            available about whether a submission went through.
+    """
+
+    plan: FillPlan
+    failures: list[str] = field(default_factory=list)
+    screenshot: Path | None = None
+    final_url: str = ""
+
+    @property
+    def looks_submitted(self) -> bool:
+        """Whether the landing URL suggests a completed submission.
+
+        A hint for the confirmation prompt, never a substitute for it.
+        Greenhouse redirects on success, but inferring submission from a
+        URL and recording it as fact would corrupt the history whenever
+        the guess is wrong.
+        """
+        lowered = self.final_url.lower()
+        return any(token in lowered for token in ("thank", "confirmation", "submitted"))
 
 
 @dataclass(slots=True)
@@ -169,6 +205,91 @@ class ApplyService:
         log.info("apply.abandoned", job_id=packet.job.id, company=packet.job.company)
         return packet.application
 
+    async def fill(
+        self,
+        packet: ApplicationPacket,
+        *,
+        driver: Any,
+        wait_for_user: Any,
+    ) -> FillOutcome:
+        """Open the posting, fill what can be filled, and hand it over.
+
+        The browser is forced visible: the user has to see what was
+        entered before anything is sent under their name. Submission is
+        never performed here - the run ends with the form populated and
+        the window open.
+
+        Args:
+            packet: The staged application.
+            driver: An unstarted :class:`BrowserDriver`.
+            wait_for_user: Blocking callback returning once the user is
+                finished with the browser.
+
+        Returns:
+            A :class:`FillOutcome` describing what happened.
+
+        Raises:
+            SiteError: If the site has no form adapter.
+        """
+        adapter_class = FORM_ADAPTERS.get(packet.job.site)
+        if adapter_class is None:
+            raise SiteError(
+                f"No form automation for {packet.job.site}. Apply manually with "
+                "omen apply --job <id>.",
+                site=packet.job.site,
+            )
+        adapter = adapter_class()
+
+        await driver.start(headless=False)
+        try:
+            context = await driver.new_context()
+            page = await context.new_page()
+            await driver.goto(page, packet.job.url)
+            # Greenhouse renders its form after hydration; querying too
+            # early finds an empty document and reports every field as
+            # missing.
+            await page.wait_for_timeout(3000)
+
+            fields = await adapter.discover(page)
+            captcha = await adapter.has_captcha(page)
+            plan = adapter.plan(
+                fields,
+                profile=self._profile,
+                resume_path=packet.resume_path,
+                captcha_present=captcha,
+            )
+            failures = await adapter.apply_plan(page, plan)
+
+            screenshot = await driver.capture_failure(page, f"{packet.job.site}-filled")
+
+            if packet.application is not None:
+                packet.application.status = ApplicationStatus.FORM_FILLED
+                self._uow.applications.update(packet.application)
+
+            log.info(
+                "apply.filled",
+                job_id=packet.job.id,
+                filled=len(plan.entries),
+                failures=len(failures),
+            )
+
+            # Blocks with the browser open. Everything from here - the
+            # CAPTCHA, the remaining questions, the submit button - is
+            # the user's.
+            wait_for_user()
+
+            landed_url = page.url
+            await context.close()
+        finally:
+            await driver.close()
+
+        return FillOutcome(
+            plan=plan,
+            failures=failures,
+            screenshot=screenshot,
+            final_url=landed_url,
+        )
+
     def _latest_resume(self, job: Job) -> Path | None:
         """Return the newest generated resume for a job, if any."""
         if job.id is None:
@@ -207,4 +328,4 @@ class ApplyService:
         return {k: v for k, v in answers.items() if v}
 
 
-__all__ = ["ApplicationPacket", "ApplyService", "SubmitMode"]
+__all__ = ["ApplicationPacket", "ApplyService", "FillOutcome", "SubmitMode"]
