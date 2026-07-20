@@ -80,6 +80,7 @@ def answer_fields(
                     "value": "",
                     "action": "skip",
                     "reason": "CAPTCHA - type this one yourself",
+                    "final": True,
                 }
             )
             continue
@@ -98,6 +99,7 @@ def answer_fields(
                         if key in NEVER_ANSWERED
                         else "no recorded answer for this question"
                     ),
+                    "final": key in NEVER_ANSWERED,
                 }
             )
             continue
@@ -186,7 +188,11 @@ async def answer_with_resume(
         entry
         for entry in payload["answers"]
         if entry["action"] == "skip"
-        and entry.get("reason") != "this question is yours to answer"
+        # A deliberate refusal is final. Matching on the reason text
+        # meant a new refusal - the CAPTCHA guard - was not recognised
+        # as one, so its question went to the model anyway and came back
+        # with the model's reason in place of the refusal.
+        and not entry.get("final")
         and len(entry.get("label", "")) > 8
     ]
     if not askable:
