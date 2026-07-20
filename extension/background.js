@@ -27,7 +27,39 @@ async function askOmen(fields, url) {
   return response.json();
 }
 
+/**
+ * Fetch a resume and return it as base64.
+ *
+ * A page script cannot read a file off disk, but it can build a File
+ * from bytes it already holds. The bytes come from the local server;
+ * base64 is used because a Blob does not survive extension messaging.
+ */
+async function fetchResume(jobId) {
+  const url = `${OMEN}/api/resume${jobId ? `?job=${encodeURIComponent(jobId)}` : ""}`;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`resume fetch returned HTTP ${response.status}`);
+
+  const name = response.headers.get("X-Omen-Filename") || "resume.pdf";
+  const buffer = await response.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+
+  // Chunked so a large file cannot blow the argument limit of apply().
+  let binary = "";
+  const CHUNK = 8192;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return { name, base64: btoa(binary) };
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.action === "omen-resume") {
+    fetchResume(message.jobId)
+      .then((file) => sendResponse({ ok: true, file }))
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
   if (message?.action !== "omen-answer") return false;
 
   askOmen(message.fields, message.url)

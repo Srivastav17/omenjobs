@@ -18,6 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+from pathlib import Path
+
 from omen_jobs.core.logging import get_logger
 from omen_jobs.models.analysis import JobAnalysis
 from omen_jobs.models.job import Job, JobStatus
@@ -76,6 +78,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_html(self._job(path.rsplit("/", 1)[-1]))
             elif path == "/api/answer":
                 self._send_json({"error": "use POST"}, status=405)
+            elif path == "/api/resume":
+                self._send_resume(urlparse(self.path).query)
             elif path == "/api/health":
                 self._send_json({"ok": True, "service": "omen"})
             elif path == "/favicon.ico":
@@ -153,6 +157,44 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         self._send_json(payload)
+
+    def _send_resume(self, query: str) -> None:
+        """Serve a generated resume so the extension can attach it.
+
+        A page script cannot read a path off disk - browsers forbid it,
+        and rightly. It can build a File from bytes it already holds, so
+        the bytes are served here and assembled into a file object in the
+        page. Same result as a manual attach, without the file dialog.
+        """
+        from urllib.parse import parse_qs
+
+        params = parse_qs(query)
+        wanted = (params.get("job") or [""])[0]
+
+        path = None
+        if wanted.isdigit():
+            documents = self.context.uow.documents.list_for_job(int(wanted))
+            if documents:
+                newest = max(documents, key=lambda d: d.version)
+                path = Path(newest.path)
+        if path is None or not path.is_file():
+            fallback = self._latest_resume_path()
+            path = Path(fallback) if fallback else None
+
+        if path is None or not path.is_file():
+            self._send_json({"error": "no generated resume available"}, status=404)
+            return
+
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Omen-Filename", path.name)
+        self._cors()
+        self.send_header("Access-Control-Expose-Headers", "X-Omen-Filename")
+        self.end_headers()
+        self.wfile.write(data)
+        log.info("web.resume_served", name=path.name, bytes=len(data))
 
     def _latest_resume_path(self) -> str:
         """Return the newest generated resume, or "" if none exists."""

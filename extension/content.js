@@ -233,6 +233,48 @@ function pause(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Attach the tailored resume to a file input.
+ *
+ * A script cannot read a path off disk - browsers forbid it - but it can
+ * construct a File from bytes and hand that to the input through a
+ * DataTransfer. The bytes come from the local server, so no filesystem
+ * access is needed in the page at all.
+ */
+async function attachResume(el) {
+  try {
+    const reply = await chrome.runtime.sendMessage({
+      action: "omen-resume",
+      jobId: window.__omenJobId || "",
+    });
+    if (!reply?.ok) return { ok: false, reason: reply?.error || "no resume available" };
+
+    const binary = atob(reply.file.base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+
+    const file = new File([bytes], reply.file.name, { type: "application/pdf" });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    el.files = transfer.files;
+
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+
+    // Drag-and-drop zones listen for a drop rather than a change, so
+    // send one at the surrounding widget too.
+    const zone = el.closest("[class*=drop], [class*=upload], form") || el.parentElement;
+    if (zone) {
+      zone.dispatchEvent(
+        new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer })
+      );
+    }
+    return { ok: true, reason: "" };
+  } catch (error) {
+    return { ok: false, reason: `attach failed: ${error.message}` };
+  }
+}
+
 /** Ask the server, then fill what it answered. */
 async function run() {
   const fields = scan();
@@ -265,9 +307,13 @@ async function run() {
     if (!el) continue;
 
     if (answer.action === "attach_resume") {
-      // A file input cannot be set from script for security reasons, so
-      // the path is reported for the user to attach.
-      skipped.push({ label: answer.label, reason: `attach: ${answer.path}` });
+      const attached = await attachResume(el);
+      if (attached.ok) {
+        filled++;
+        el.style.outline = "2px solid #4ade80";
+      } else {
+        skipped.push({ label: answer.label, reason: attached.reason });
+      }
       continue;
     }
     if (answer.action !== "fill" || !answer.value) {
