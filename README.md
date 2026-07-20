@@ -57,11 +57,19 @@ generation.
 | Greenhouse-hosted (Zenoti, PhonePe) | fills essentially completely |
 | Greenhouse embedded in a company page (HighRadius) | 7 of 10 |
 | Hand-built company forms (Okta) | 12 of 22 |
-| Forms with react-select dropdowns (Degreed) | 11 of 20 — **dropdowns do not commit** |
+| Forms with react-select dropdowns (Degreed) | 15 of 20 |
 
-The last row is a known unsolved bug. The value is typed and an option is
-clicked, the call reports success, and the field stays empty. Treat any
-dropdown as yours to complete until this is fixed.
+Dropdowns do fill, including react-select ones. What stays empty is
+narrower and mostly correct:
+
+- **Questions with no recorded answer** — "do you have hands-on
+  experience with X?" is a claim about your capability, so it is left for
+  you rather than guessed.
+- **Answers that are not among the options** — if your profile says
+  "Company website" and the form offers only LinkedIn, Referral, and
+  Other, nothing is selected. Record a value the form actually offers.
+- **Anything personal that cannot be inferred** — pronouns, and the
+  voluntary EEO questions unless you filled in `self_identification`.
 
 ## A typical run
 

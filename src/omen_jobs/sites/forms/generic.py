@@ -105,7 +105,18 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\bwebsite\b|portfolio|personal site|blog", "portfolio"),
     (r"^city$|current city|city of residence", "city"),
     (r"^state$|state of residence|province", "state"),
-    (r"^country$|country of residence", "country"),
+    # "the status that allows you to work and live in that Country" is a
+    # visa-status question that happens to contain the word country. It
+    # must not receive "India" - the option list does not even hold it.
+    (r"status that allows|immigration status|work status", None),
+    # Anchored on being *located*, not merely on the word "country".
+    # "the country where you're planning to work from" is an eligibility
+    # question and belongs to legally_authorized further down.
+    (
+        r"^country$|country of residence"
+        r"|country (in which|where) you are (located|based|living|residing)",
+        "country",
+    ),
     (r"location|where are you based", "location"),
     (r"resume|^cv$|curriculum", "resume"),
     (r"cover\s*letter", "cover_letter"),
@@ -117,7 +128,11 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     (r"current (ctc|salary|compensation)", "current_salary"),
     (r"willing to relocate|open to relocat", "willing_to_relocate"),
     # Screening
-    (r"legally authori[sz]ed|authori[sz]ed to work|work authori", "legally_authorized"),
+    (
+        r"legally authori[sz]ed|authori[sz]ed to work|work authori"
+        r"|legally eligible to work|eligible to work in",
+        "legally_authorized",
+    ),
     (r"sponsorship|require.*visa|visa.*require", "requires_sponsorship"),
     (r"family member|personal relationship|relative.*employ|know anyone", "related_to_employee"),
     (r"previously (employed|worked)|former employee|have you (ever )?been employed|worked (for|at) (us|the company)", "previously_employed"),
@@ -150,6 +165,9 @@ def match_key(*texts: str) -> str | None:
             continue
         for pattern, key in PATTERNS:
             if re.search(pattern, lowered):
+                # A None key marks a question this tool recognises and
+                # deliberately declines to answer, so it stops here rather
+                # than falling through to a looser pattern below.
                 return key
     return None
 
