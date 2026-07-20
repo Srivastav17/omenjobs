@@ -31,8 +31,13 @@ log = get_logger(__name__)
 DISCOVER_JS = """
 () => {
   const out = [];
+  // Controls that perform an action rather than hold a value. Filling or
+  // clicking one is never something this tool should do - a submit button
+  // is the one element that must stay untouched.
+  const ACTIONS = ['submit', 'button', 'reset', 'image'];
   document.querySelectorAll('input, select, textarea').forEach(el => {
     if (el.type === 'hidden') return;
+    if (ACTIONS.includes((el.type || '').toLowerCase())) return;
     if (el.offsetParent === null && el.type !== 'file') return;
     let label = '';
     if (el.id) {
@@ -41,8 +46,11 @@ DISCOVER_JS = """
     }
     if (!label && el.closest('label')) label = el.closest('label').innerText;
     if (!label) {
-      const wrap = el.closest('div, fieldset, li');
-      const heading = wrap ? wrap.querySelector('label, legend, .label, [class*=label]') : null;
+      // Only look at a label that is a direct sibling. Walking further up
+      // picks the heading of whatever section the element happens to sit
+      // in, which mislabels unrelated controls.
+      const wrap = el.parentElement;
+      const heading = wrap ? wrap.querySelector(':scope > label, :scope > legend') : null;
       if (heading) label = heading.innerText;
     }
     label = (label || '').replace(/\\s+/g, ' ').replace(/\\*\\s*$/, '').trim();
@@ -254,6 +262,11 @@ class GenericForm:
                 continue
             seen_selectors.add(field.selector)
             if "recaptcha" in field.selector.lower() or "captcha" in field.label.lower():
+                continue
+
+            # Second guard, in case a discovery change ever lets one
+            # through: nothing that submits or resets a form is fillable.
+            if re.search(r"submit|reset", f"{field.selector} {field.label}", re.I):
                 continue
 
             key = match_key(field.label, field.selector, field.options and "" or "")

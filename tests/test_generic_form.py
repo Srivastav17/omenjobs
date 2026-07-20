@@ -191,3 +191,18 @@ def test_an_empty_form_is_a_blocker() -> None:
     plan = plan_for([])
     assert plan.blockers
     assert not plan.can_submit
+
+
+def test_a_submit_button_is_never_filled() -> None:
+    """The one element that must stay untouched.
+
+    On Okta's form the submit button inherited a nearby "First Name"
+    label and the filler tried to type into it. Playwright refused, but
+    the attempt should never be planned.
+    """
+    plan = plan_for([field("First Name", FieldKind.UNKNOWN)])
+    submit = FormField(
+        selector="#edit-submit-button", label="Submit Application", kind=FieldKind.UNKNOWN
+    )
+    assert not any("submit" in e.field.selector for e in plan_for([submit]).entries)
+    assert plan  # the ordinary field still plans normally
