@@ -187,6 +187,23 @@ class AppContext:
             ),
         )
 
+    def form_answerer(self) -> Any:
+        """Build the resume-backed answerer used by the extension API."""
+        from omen_jobs.ai.answerer import FormAnswerer
+
+        prefs = self.profile.preferences
+        return FormAnswerer(
+            AIClient.from_settings(self._settings.ai),
+            model=self._settings.ai.models.analysis,
+            resume=self.master_resume(),
+            profile_facts={
+                "Notice period": f"{prefs.notice_period_days} days",
+                "Work authorisation": prefs.work_authorization or "not stated",
+                "Years of experience": f"{prefs.years_of_experience:g}",
+                "Preferred locations": ", ".join(prefs.preferred_locations),
+            },
+        )
+
     def apply_service(self) -> Any:
         """Build the apply service, with resume-backed question answering.
 

@@ -132,6 +132,69 @@ def answer_fields(
     return {"answers": results, "filled": filled, "total": len(fields)}
 
 
+async def answer_with_resume(
+    payload: dict[str, Any],
+    *,
+    answerer: Any,
+    job: Any = None,
+) -> dict[str, Any]:
+    """Send whatever the rules could not map to the resume-backed answerer.
+
+    This is what the CLI does, and without it the extension only ever
+    gets the fixed profile fields - so an open question the resume
+    genuinely answers ("do you have experience with X?") comes back
+    blank in the browser while the CLI fills it.
+
+    An answer the model could not evidence stays skipped, with the
+    model's own reason replacing the rules' one, so the user is told why
+    rather than just that.
+
+    Args:
+        payload: The result of :func:`answer_fields`.
+        answerer: A :class:`FormAnswerer`.
+        job: The posting, for context.
+
+    Returns:
+        The payload with model answers merged in.
+    """
+    askable = [
+        entry
+        for entry in payload["answers"]
+        if entry["action"] == "skip"
+        and entry.get("reason") != "this question is yours to answer"
+        and len(entry.get("label", "")) > 8
+    ]
+    if not askable:
+        return payload
+
+    questions = [(entry["label"], entry.get("options", [])) for entry in askable]
+    try:
+        suggestions = await answerer.answer(questions, job=job)
+    except Exception as exc:  # a model failure must not lose the rule answers
+        log.warning("api.answerer_failed", error=str(exc))
+        return payload
+
+    by_label = {s.question: s for s in suggestions}
+    added = 0
+    for entry in askable:
+        suggestion = by_label.get(entry["label"])
+        if suggestion is None:
+            continue
+        if suggestion.is_usable:
+            entry["action"] = "fill"
+            entry["value"] = suggestion.answer
+            entry["reason"] = ""
+            entry["source"] = "resume"
+            added += 1
+        elif suggestion.evidence:
+            entry["reason"] = suggestion.evidence[:120]
+
+    payload["filled"] += added
+    payload["from_resume"] = added
+    log.info("api.resume_answers", asked=len(askable), added=added)
+    return payload
+
+
 def _match_option(options: list[str], value: str) -> str:
     """Return the offered option matching a recorded answer, or ""."""
     import re

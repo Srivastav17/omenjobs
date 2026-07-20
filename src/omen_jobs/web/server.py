@@ -151,12 +151,40 @@ class _Handler(BaseHTTPRequestHandler):
             payload = api.answer_fields(
                 fields, profile=self.context.profile, resume_path=resume
             )
+            payload = self._add_resume_answers(payload)
         except Exception as exc:
             log.exception("web.api_failed")
             self._send_json({"error": f"{type(exc).__name__}: {exc}"}, status=500)
             return
 
         self._send_json(payload)
+
+    def _add_resume_answers(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Ask the model about anything the rules left unanswered.
+
+        Runs its own event loop because this handler is synchronous. A
+        failure here is logged and swallowed: the rule answers are still
+        worth returning, and a blank field the user notices beats a
+        failed request they do not.
+        """
+        import asyncio
+
+        try:
+            answerer = self.context.form_answerer()
+        except Exception as exc:
+            log.warning("web.answerer_unavailable", error=str(exc))
+            return payload
+
+        try:
+            return asyncio.run(api.answer_with_resume(payload, answerer=answerer))
+        except Exception as exc:
+            log.warning("web.resume_answers_failed", error=str(exc))
+            return payload
+        finally:
+            try:
+                asyncio.run(answerer.close())
+            except Exception:
+                pass
 
     def _send_resume(self, query: str) -> None:
         """Serve a generated resume so the extension can attach it.

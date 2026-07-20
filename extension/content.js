@@ -87,9 +87,10 @@ function radioQuestion(el) {
   let node = el.parentElement;
   for (let depth = 0; node && depth < 5; depth++, node = node.parentElement) {
     const text = clean(node.innerText);
-    if (text.length > 12 && !/^(yes|no)/i.test(text)) {
-      return text.split("
-")[0].slice(0, 160);
+    if (text.length > 12 && !/^(yes|no)/i.test(text)) {
+      // clean() has already collapsed newlines to spaces, so there is
+      // nothing to split on - take the leading text and stop.
+      return text.slice(0, 160);
     }
   }
   return "";
