@@ -13,8 +13,6 @@
  * same place.
  */
 
-const OMEN = "http://127.0.0.1:8787";
-
 // Controls that perform an action rather than hold a value. A submit
 // button is the one element that must never be touched.
 const ACTION_TYPES = ["submit", "button", "reset", "image"];
@@ -165,20 +163,21 @@ async function run() {
     return { ok: false, message: "No form fields found on this page." };
   }
 
+  // Routed through the background worker rather than fetched here: this
+  // script runs in the page's origin, and a strict Content-Security-
+  // Policy - Google's careers portal has one - blocks the request to
+  // 127.0.0.1 silently.
   let payload;
   try {
-    const response = await fetch(`${OMEN}/api/answer`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ fields, url: location.href }),
+    const reply = await chrome.runtime.sendMessage({
+      action: "omen-answer",
+      fields,
+      url: location.href,
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    payload = await response.json();
+    if (!reply?.ok) return { ok: false, message: reply?.error || "No reply from OMEN." };
+    payload = reply.payload;
   } catch (error) {
-    return {
-      ok: false,
-      message: `Cannot reach OMEN at ${OMEN}. Is 'omen ui' running? (${error.message})`,
-    };
+    return { ok: false, message: `Extension error: ${error.message}` };
   }
 
   let filled = 0;
@@ -222,7 +221,16 @@ async function run() {
     }
   }
 
-  return { ok: true, filled, total: fields.length, skipped };
+  return {
+    ok: true,
+    filled,
+    total: fields.length,
+    skipped,
+    // Sent back so a run that fills nothing can still be diagnosed:
+    // knowing which labels were seen is the difference between "the
+    // scan found nothing" and "the answers did not apply".
+    seen: fields.slice(0, 25).map((f) => f.label || f.name || f.type),
+  };
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {

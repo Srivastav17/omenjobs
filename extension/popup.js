@@ -56,6 +56,12 @@ button.addEventListener("click", async () => {
       }
       html += "</ul>";
     }
+    if (result.filled === 0 && result.seen?.length) {
+      html +=
+        `<div style="margin-top:8px;color:#6b7280">Fields seen on the page:</div><ul>` +
+        result.seen.slice(0, 10).map((s) => `<li>${escapeHtml(s)}</li>`).join("") +
+        "</ul>";
+    }
     show(html);
   } catch (error) {
     show(
