@@ -181,6 +181,27 @@ def test_confirming_submission_records_it(
     assert refreshed.status is JobStatus.APPLIED
 
 
+def test_submission_is_dated_so_the_quota_counts_it(
+    uow: UnitOfWork, sample_profile: Any, settings: Any
+) -> None:
+    """A submitted application must consume today's quota.
+
+    The quota query counts rows with a submitted_at date. Leaving it null
+    marks the application submitted everywhere the user can see while the
+    daily cap silently never counts it, so the limit would never trip no
+    matter how many were sent.
+    """
+    job = uow.jobs.upsert(make_job())
+    service = build(uow, sample_profile, settings)
+    service.mark_submitted(service.prepare(job))
+
+    assert job.id is not None
+    stored = uow.applications.get_for_job(job.id)
+    assert stored is not None
+    assert stored.submitted_at is not None
+    assert uow.applications.count_submitted_on() == 1
+
+
 def test_abandoning_leaves_it_a_draft(
     uow: UnitOfWork, sample_profile: Any, settings: Any
 ) -> None:

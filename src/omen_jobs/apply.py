@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from omen_jobs.core.clock import utcnow
 from omen_jobs.core.exceptions import (
     InterventionReason,
     InterventionRequired,
@@ -176,6 +177,11 @@ class ApplyService:
         application = packet.application
         assert application is not None
         application.status = ApplicationStatus.SUBMITTED
+        # The quota query counts rows with a submitted_at date. Leaving it
+        # null marks the application submitted everywhere the user can see
+        # while the daily cap silently never counts it - so the limit
+        # would never trip no matter how many were sent.
+        application.submitted_at = utcnow()
         updated = self._uow.applications.update(application)
 
         if packet.job.id is not None:
