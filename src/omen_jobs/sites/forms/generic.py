@@ -86,8 +86,13 @@ _VALUE_KEYS = frozenset({
     "current_company", "current_title", "city", "state", "country", "location",
 })
 
+# A question can begin mid-label. NxtWave asks "This role is for
+# Hyderabad location. Are you willing to relocate to Hyderabad?", where
+# anchoring at the start missed the question entirely and the label was
+# answered with a city instead of yes.
 _QUESTION = re.compile(
-    r"^\s*(do|does|are|is|have|has|will|would|can|did|were)\b", re.IGNORECASE
+    r"(^|[.?!]\s+)(do|does|are|is|have|has|will|would|can|did|were)\b",
+    re.IGNORECASE,
 )
 
 
@@ -121,6 +126,10 @@ PATTERNS: tuple[tuple[str, str], ...] = (
         r"|country (in which|where) you are (located|based|living|residing)",
         "country",
     ),
+    # Before location: "Are you willing to relocate to Hyderabad?" is a
+    # yes/no question that contains a city, and matching location first
+    # answered it with the city.
+    (r"willing to relocate|open to relocat|relocate to", "willing_to_relocate"),
     (r"location|where are you based", "location"),
     (r"resume|^cv$|curriculum", "resume"),
     (r"cover\s*letter", "cover_letter"),
@@ -150,7 +159,6 @@ PATTERNS: tuple[tuple[str, str], ...] = (
         "expected_salary",
     ),
     (r"current\b[\w\s]{0,20}?\b(ctc|salary|compensation)", "current_salary"),
-    (r"willing to relocate|open to relocat", "willing_to_relocate"),
     # Screening
     (
         r"legally authori[sz]ed|authori[sz]ed to work|work authori"
@@ -429,7 +437,7 @@ class GenericForm:
                 continue
 
             # A question wanting yes/no must not receive a stored value.
-            if key in _VALUE_KEYS and _QUESTION.match(field.label or ""):
+            if key in _VALUE_KEYS and _QUESTION.search(field.label or ""):
                 plan.unmapped.append(field)
                 continue
 

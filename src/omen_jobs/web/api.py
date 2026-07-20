@@ -19,7 +19,12 @@ import json
 from typing import Any
 
 from omen_jobs.core.logging import get_logger
-from omen_jobs.sites.forms.generic import match_key, profile_answers
+from omen_jobs.sites.forms.generic import (
+    _QUESTION,
+    _VALUE_KEYS,
+    match_key,
+    profile_answers,
+)
 
 log = get_logger(__name__)
 
@@ -113,6 +118,25 @@ def answer_fields(
             )
             continue
 
+        # A yes/no question that mentions a value must not be answered
+        # with that value. "Are you willing to relocate to Hyderabad?"
+        # maps to a location key and was answered "Hyderabad, India".
+        #
+        # The CLI has had this guard for a while; the extension never
+        # did, despite this module claiming the judgement lives in one
+        # place. It did not, and a real form found the gap.
+        if key in _VALUE_KEYS and _QUESTION.search(label):
+            results.append(
+                {
+                    "id": field.get("id", ""),
+                    "label": label,
+                    "value": "",
+                    "action": "skip",
+                    "reason": "a yes/no question, not a request for this value",
+                }
+            )
+            continue
+
         value = answers.get(key, "")
         if not value:
             results.append(
@@ -125,6 +149,13 @@ def answer_fields(
                 }
             )
             continue
+
+        # A salary field can name its own unit. "Current CTC in LPA"
+        # wants 43, not 4,300,000 - filling the rupee figure into a
+        # lakhs box overstates the number by a factor of 100,000, and
+        # nothing on the form would show that it is wrong.
+        if key in ("current_salary", "expected_salary"):
+            value = _in_stated_unit(label, value)
 
         # A pipe-separated value is an internal list of alternative
         # wordings, not an answer. It must never reach a field verbatim:
@@ -233,6 +264,44 @@ async def answer_with_resume(
     payload["from_resume"] = added
     log.info("api.resume_answers", asked=len(askable), added=added)
     return payload
+
+
+def _in_stated_unit(label: str, value: str) -> str:
+    """Rewrite a salary to the unit the field's own label asks for.
+
+    Indian forms commonly ask for lakhs or crores per annum rather
+    than rupees. The stored figure is in rupees, so a field labelled
+    "Current CTC in LPA" receiving 4300000 states a salary a hundred
+    thousand times the real one, and nothing on the form shows it.
+
+    Word matching is done on split tokens rather than a regex: the
+    word-boundary escape this needed kept being written into the file
+    as a literal backspace byte, which matches nothing and fails
+    silently. Tokens cannot be corrupted that way.
+
+    Only units the label states explicitly are converted. An
+    unlabelled box keeps the recorded figure, because guessing the
+    unit is how a salary expectation ends up absurd.
+    """
+    import re as _re
+
+    tokens = set(_re.split(r"[^a-z]+", label.lower()))
+    digits = _re.sub(r"[^0-9.]", "", value)
+    if not digits:
+        return value
+    try:
+        amount = float(digits)
+    except ValueError:
+        return value
+
+    def trimmed(number: float) -> str:
+        return f"{number:.2f}".rstrip("0").rstrip(".")
+
+    if tokens & {"lpa", "lakh", "lakhs", "lac", "lacs"}:
+        return trimmed(amount / 100_000)
+    if tokens & {"crore", "crores", "cr", "cpa"}:
+        return trimmed(amount / 10_000_000)
+    return value
 
 
 def _match_option(options: list[str], value: str) -> str:
