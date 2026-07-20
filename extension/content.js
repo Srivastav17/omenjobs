@@ -375,6 +375,19 @@ async function run() {
       continue;
     }
 
+    // A pipe-separated value is an internal list of alternative wordings.
+    // One reached a real application as literal "India|Indian|Indian
+    // Citizen" text. The server no longer sends them, and this refuses
+    // them too - a value with a pipe in it is a bug, not an answer, and
+    // it should stop here rather than land in a field.
+    if (answer.value.includes("|")) {
+      skipped.push({
+        label: answer.label,
+        reason: "internal alternatives list - not filled, please report",
+      });
+      continue;
+    }
+
     try {
       const tag = el.tagName.toLowerCase();
       if (el.type === "radio" || answer.type === "radio") {

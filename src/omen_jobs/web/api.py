@@ -98,10 +98,18 @@ def answer_fields(
             )
             continue
 
+        # A pipe-separated value is an internal list of alternative
+        # wordings, not an answer. It must never reach a field verbatim:
+        # Accenture's Citizenship box accepted free text and received
+        # "India|Indian|Indian Citizen" on a real application, because a
+        # custom dropdown reported no options and the whole string was
+        # passed straight through. The first alternative is the intended
+        # answer; the rest exist only to match other forms' wording.
+        chosen = value.split("|")[0].strip()
+
         # For a fixed list, only offer a value the form actually has.
         # The extension cannot select something that is not there, and
         # guessing the nearest option is how wrong answers get submitted.
-        chosen = value
         if options:
             chosen = _match_option(options, value)
             if not chosen:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from omen_jobs.web.api import _match_option
+from omen_jobs.web.api import _match_option, answer_fields
 
 
 class TestOptionMatching:
@@ -29,3 +29,45 @@ class TestOptionMatching:
 
     def test_unrelated_words_sharing_a_stem_do_not_match(self) -> None:
         assert _match_option(["Bus"], "Business") == ""
+
+
+class TestNoAlternativesLeak:
+    """A pipe-separated value must never reach a field verbatim.
+
+    This happened on a real application: Accenture's Citizenship control
+    reported no options, so the whole alternatives list was passed
+    through and typed in as "India|Indian|Indian Citizen".
+    """
+
+    class _Profile:
+        class screening:  # noqa: N801 - stands in for the pydantic model
+            citizenship = "India|Indian|Indian Citizen"
+            how_did_you_hear = "LinkedIn|Job Board"
+
+    def _answer(self, label: str, options: list[str] | None = None) -> dict:
+        import omen_jobs.web.api as api
+
+        original = api.profile_answers
+        api.profile_answers = lambda _profile: {
+            "citizenship": "India|Indian|Indian Citizen",
+            "how_did_you_hear": "LinkedIn|Job Board",
+        }
+        try:
+            field = {"id": "1", "label": label, "options": options or []}
+            return answer_fields([field], profile=None, resume_path="")["answers"][0]
+        finally:
+            api.profile_answers = original
+
+    def test_first_alternative_used_when_no_options_offered(self) -> None:
+        answer = self._answer("Citizenship")
+        assert answer["value"] == "India"
+
+    def test_no_answer_ever_contains_a_pipe(self) -> None:
+        for label in ("Citizenship", "How did you hear about us?"):
+            for options in ([], ["India", "LinkedIn"]):
+                value = self._answer(label, options)["value"]
+                assert "|" not in value, f"{label} leaked alternatives: {value!r}"
+
+    def test_offered_option_still_wins_over_the_first_alternative(self) -> None:
+        answer = self._answer("How did you hear about us?", ["Job Boards", "Other"])
+        assert answer["value"] == "Job Boards"
