@@ -131,6 +131,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "use POST"}, status=405)
             elif path == "/api/resume":
                 self._send_resume(urlparse(self.path).query)
+            elif path == "/applied":
+                self._send_html(self._applied_page(urlparse(self.path).query))
             elif path == "/api/health":
                 self._send_json({"ok": True, "service": "omen"})
             elif path == "/favicon.ico":
@@ -168,81 +170,68 @@ class _Handler(BaseHTTPRequestHandler):
             threshold=self.context.settings.application.min_score_to_apply,
             analysed_count=analysed,
             tailored_count=tailored,
-            applied=self._applied_rows(),
+            applied_today=sum(1 for e in self._applied_rows() if e['today']),
+            applied_total=len(self._applied_rows()),
         )
 
-    def _applied_rows(self) -> list[tuple[Job, str, str]]:
-        """Applied jobs with their outcome and the evidence for it.
+    def _applied_page(self, query: str) -> str:
+        """Render the applications page, filtered as asked."""
+        from urllib.parse import parse_qs
 
-        The evidence is shown rather than just the status, because a
-        status is only as good as what it was derived from - "rejected"
-        read out of an email is a different claim from one the user
-        typed, and the difference should be visible.
+        params = parse_qs(query)
+        active = (params.get("status") or ["all"])[0]
+        today_only = bool(params.get("today"))
+
+        entries = self._applied_rows()
+        if today_only:
+            entries = [e for e in entries if e["today"]]
+        return render.applied_page(entries, active=active, today_only=today_only)
+
+    def _applied_rows(self) -> list[dict[str, Any]]:
+        """Applied jobs with outcome, evidence, and when it happened.
+
+        The outcome comes from the most recent ``application.*`` activity
+        entry, so a status always has a record behind it that can be read
+        back. Anything applied with no such entry reads as "applied",
+        which is what the job status alone says.
         """
-        out: list[tuple[Job, str, str]] = []
+        from datetime import datetime, timezone
+
+        today = datetime.now(timezone.utc).date()
+        latest: dict[int, Any] = {}
+        for entry in self.context.uow.activity.recent(limit=800):
+            if not entry.action.startswith("application."):
+                continue
+            if entry.job_id is not None and entry.job_id not in latest:
+                latest[entry.job_id] = entry
+
+        out: list[dict[str, Any]] = []
         for job in self.context.uow.jobs.list_by_status(JobStatus.APPLIED, limit=500):
-            outcome, evidence = "applied", ""
-            for entry in self.context.uow.activity.recent(limit=400):
-                if entry.job_id != job.id:
-                    continue
-                if entry.action.startswith("application."):
-                    outcome = entry.action.split(".", 1)[1]
-                    evidence = entry.detail
-                    break
-            if outcome == "confirmed":
-                outcome = "applied"
-            out.append((job, outcome, evidence))
-        return sorted(out, key=lambda r: (r[1] == "applied", (r[0].company or "").lower()))
-
-    def _job(self, raw_id: str) -> str:
-        """Render a job detail page."""
-        try:
-            job_id = int(raw_id)
-        except ValueError:
-            return render.page("Not found", "<h1>Not found</h1><a href='/'>Back</a>")
-
-        job = self.context.uow.jobs.get(job_id)
-        if job is None:
-            return render.page("Not found", "<h1>No such job</h1><a href='/'>Back</a>")
-        documents = sorted(
-            self.context.uow.documents.list_for_job(job_id),
-            key=lambda doc: doc.version,
-            reverse=True,
-        )
-        return render.job_detail(
-            job, self.context.uow.analyses.latest_for_job(job_id), documents
-        )
-
-    def do_POST(self) -> None:  # noqa: N802 - name fixed by the base class
-        """Answer a batch of form fields for the browser extension."""
-        route = urlparse(self.path).path.rstrip("/")
-
-        if route == "/api/form-seen":
-            self._record_form()
-            return
-
-        if route == "/api/applied":
-            self._record_applied()
-            return
-
-        if route != "/api/answer":
-            self._send_json({"error": "not found"}, status=404)
-            return
-
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            fields = api.parse_request(self.rfile.read(length))
-            resume = self._latest_resume_path()
-            payload = api.answer_fields(
-                fields, profile=self.context.profile, resume_path=resume
+            entry = latest.get(job.id)
+            outcome = "applied"
+            if entry is not None:
+                suffix = entry.action.split(".", 1)[1]
+                # "confirmed" is how an application is recorded; as a
+                # status it says nothing the list does not already say.
+                outcome = "applied" if suffix == "confirmed" else suffix
+            when = entry.created_at if entry is not None else None
+            out.append(
+                {
+                    "job": job,
+                    "outcome": outcome,
+                    "evidence": entry.detail if entry is not None else "",
+                    "remarks": "",
+                    "when": when.strftime("%d %b %H:%M") if when else "",
+                    "today": bool(when and when.date() == today),
+                }
             )
-            payload = self._add_resume_answers(payload)
-        except Exception as exc:
-            log.exception("web.api_failed")
-            self._send_json({"error": f"{type(exc).__name__}: {exc}"}, status=500)
-            return
 
-        self._send_json(payload)
+        # Anything with an outcome sorts above the ones still waiting.
+        order = {"offer": 0, "interview_round": 1, "interview_scheduled": 2, "rejected": 3}
+        return sorted(
+            out,
+            key=lambda e: (order.get(e["outcome"], 9), (e["job"].company or "").lower()),
+        )
 
     def _record_form(self) -> None:
         """Note that the browser is sitting on an application form.

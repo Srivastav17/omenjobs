@@ -150,7 +150,8 @@ def dashboard(
     threshold: float,
     analysed_count: int,
     tailored_count: int = 0,
-    applied: list[tuple[Job, str, str]] | None = None,
+    applied_today: int = 0,
+    applied_total: int = 0,
 ) -> str:
     """Render the main dashboard page.
 
@@ -160,7 +161,8 @@ def dashboard(
         threshold: The configured application threshold.
         analysed_count: How many jobs carry an analysis.
         tailored_count: How many jobs have a generated resume.
-        applied: Applied jobs as (job, outcome, evidence), newest first.
+        applied_today: Applications sent today, however they were sent.
+        applied_total: Applications sent in total.
 
     Returns:
         A complete HTML document.
@@ -178,7 +180,8 @@ def dashboard(
             (len(passing), f"clear {threshold:.0f}"),
             (tailored_count, "resumes ready"),
             (f"{avg:.0f}" if avg is not None else "&mdash;", "avg score"),
-            (f"{stats.submitted_today}/{stats.daily_limit}", "today's quota"),
+            (f"{applied_today}/{stats.daily_limit}", "applied today"),
+            (applied_total, "applied total"),
         )
     ).replace("&amp;mdash;", "&mdash;")
 
@@ -247,41 +250,12 @@ def dashboard(
             "run <code>omen analyze</code>.</p>"
         )
 
-    # Applied roles get their own section rather than being mixed into the
-    # job list. Once an application is sent the question changes from
-    # "is this worth applying to" to "what happened", and the evidence
-    # for each status is shown so a wrong one can be spotted.
-    applied_html = ""
-    if applied:
-        OUTCOME_COLOURS = {
-            "rejected": "#f87171",
-            "interview": "#4ade80",
-            "offer": "#4ade80",
-            "applied": "#94a3b8",
-        }
-        applied_rows = []
-        for job, outcome, evidence in applied:
-            colour = OUTCOME_COLOURS.get(outcome.lower(), "#94a3b8")
-            applied_rows.append(
-                "<tr>"
-                f"<td><span class='pill' style='color:{colour}'>{_e(outcome)}</span></td>"
-                f"<td><b>{_e(job.company or '')}</b><div class='sub'>{_e(job.title or '')}</div></td>"
-                f"<td class='sub'>{_e(evidence)}</td>"
-                "</tr>"
-            )
-        applied_html = (
-            f"<h2>Applied &mdash; {len(applied)}</h2>"
-            "<div class='card'><table>"
-            "<thead><tr><th>Status</th><th>Role</th><th>How this is known</th></tr></thead>"
-            f"<tbody>{''.join(applied_rows)}</tbody></table></div>"
-        )
-
     body = (
         "<header><h1>OMEN Jobs</h1></header>"
         "<div class='sub'>Local job search dashboard</div>"
         f"<div class='tiles'>{tiles}</div>"
         f"{pipeline}"
-        f"{applied_html}"
+        "<div class='sub' style='margin:6px 0 14px'>""<a href='/applied'>See all applications &rarr;</a></div>"
         "<h2>Jobs</h2>"
         f"{hint}{table}"
     )
@@ -393,3 +367,106 @@ def job_detail(
 
 
 __all__ = ["dashboard", "job_detail", "page"]
+
+
+# The outcomes an application can reach, in the order they happen. Used
+# for the filter bar and to colour each row.
+OUTCOMES: tuple[tuple[str, str, str], ...] = (
+    ("all", "All", "#94a3b8"),
+    ("applied", "Applied", "#60a5fa"),
+    ("interview_scheduled", "Interview Scheduled", "#fbbf24"),
+    ("interview_round", "Interview Round", "#a78bfa"),
+    ("offer", "Offer", "#4ade80"),
+    ("rejected", "Rejected", "#f87171"),
+)
+
+
+def applied_page(
+    entries: list[dict[str, Any]],
+    *,
+    active: str = "all",
+    today_only: bool = False,
+) -> str:
+    """Render the applications page.
+
+    Separate from the job list because the questions are different. The
+    job list asks what is worth applying to; this asks what happened to
+    what was sent, and mixing them buried the second in the first.
+
+    Args:
+        entries: Dicts with job, outcome, evidence, remarks, when.
+        active: The outcome currently filtered to, or "all".
+        today_only: Whether the list is restricted to today.
+
+    Returns:
+        A complete HTML document.
+    """
+    colours = {key: colour for key, _, colour in OUTCOMES}
+    counts: dict[str, int] = {}
+    for entry in entries:
+        counts[entry["outcome"]] = counts.get(entry["outcome"], 0) + 1
+
+    def link(key: str, label: str) -> str:
+        count = len(entries) if key == "all" else counts.get(key, 0)
+        query = f"?status={key}" + ("&today=1" if today_only else "")
+        style = (
+            f"background:{colours.get(key, '#94a3b8')}22;"
+            f"color:{colours.get(key, '#94a3b8')};"
+            "border:1px solid currentColor;"
+            if key == active
+            else "color:#94a3b8;border:1px solid #33415555;"
+        )
+        return (
+            f"<a href='/applied{query}' class='pill' "
+            f"style='{style}text-decoration:none;margin-right:6px;display:inline-block;"
+            f"padding:4px 10px;border-radius:999px'>{_e(label)} {count}</a>"
+        )
+
+    filters = "".join(link(key, label) for key, label, _ in OUTCOMES)
+
+    scope = (
+        f"<a href='/applied?status={active}' class='sub'>show all time</a>"
+        if today_only
+        else f"<a href='/applied?status={active}&today=1' class='sub'>today only</a>"
+    )
+
+    shown = [e for e in entries if active == "all" or e["outcome"] == active]
+
+    rows = []
+    for entry in shown:
+        job = entry["job"]
+        colour = colours.get(entry["outcome"], "#94a3b8")
+        label = entry["outcome"].replace("_", " ").title()
+        link_html = (
+            f"<a href='{_e(job.url)}' target='_blank' rel='noopener'>posting &#8599;</a>"
+            if job.url
+            else ""
+        )
+        rows.append(
+            "<tr>"
+            f"<td><span class='pill' style='color:{colour}'>{_e(label)}</span></td>"
+            f"<td><b>{_e(job.company or '')}</b>"
+            f"<div class='sub'>{_e(job.title or '')}</div></td>"
+            f"<td class='sub'>{_e(entry.get('when', ''))}</td>"
+            f"<td class='sub'>{_e(entry.get('remarks') or entry.get('evidence', ''))}</td>"
+            f"<td>{link_html}</td>"
+            "</tr>"
+        )
+
+    table = (
+        "<div class='card'><table>"
+        "<thead><tr><th>Status</th><th>Role</th><th>When</th>"
+        "<th>Remarks</th><th></th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
+        if rows
+        else "<div class='card'><p class='sub'>Nothing here yet.</p></div>"
+    )
+
+    body = (
+        "<header><h1>Applications</h1></header>"
+        "<div class='sub'><a href='/'>&larr; back to jobs</a></div>"
+        f"<div style='margin:16px 0 8px'>{filters}</div>"
+        f"<div class='sub' style='margin-bottom:12px'>{scope}</div>"
+        f"{table}"
+    )
+    return page("Applications", body)
