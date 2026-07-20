@@ -144,8 +144,21 @@ PATTERNS: tuple[tuple[str, str], ...] = (
         "legally_authorized",
     ),
     (r"sponsorship|require.*visa|visa.*require", "requires_sponsorship"),
+    # Recorded facts, not inferences. The profile already said "Indian
+    # citizen", but it said so under work authorisation, so the model was
+    # right to refuse to read a nationality out of it. Storing them as
+    # their own answers is the fix; guessing would not have been.
+    (r"\bnationality\b|national origin", "nationality"),
+    (r"\bcitizenship\b|citizen of which|country of citizenship", "citizenship"),
     (r"family member|personal relationship|relative.*employ|know anyone", "related_to_employee"),
-    (r"previously (employed|worked)|former employee|have you (ever )?been employed|worked (for|at) (us|the company)", "previously_employed"),
+    # Words intervene: Accenture asks "Have you previously *been*
+    # employed by Accenture?", which adjacency missed, sending a question
+    # already answered in the profile to the model instead.
+    (
+        r"previously[\w\s]{0,10}?(employed|worked)|former employee"
+        r"|have you[\w\s]{0,14}?been employed|worked (for|at) (us|the company)",
+        "previously_employed",
+    ),
     (r"non-?compete", "non_compete"),
     (r"how did you hear|referral source|where did you find", "how_did_you_hear"),
     (r"hybrid (role|model|work)|work.*hybrid|from our .* office", "open_to_hybrid"),
@@ -261,6 +274,8 @@ def profile_answers(profile: Any) -> dict[str, str]:
             (
                 "legally_authorized",
                 "work_status",
+                "nationality",
+                "citizenship",
                 "requires_sponsorship",
                 "related_to_employee",
                 "previously_employed",

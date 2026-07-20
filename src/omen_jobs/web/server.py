@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 from pathlib import Path
 
+from omen_jobs.core.exceptions import ConfigurationError
 from omen_jobs.core.logging import get_logger
 from omen_jobs.models.analysis import JobAnalysis
 from omen_jobs.models.job import Job, JobStatus
@@ -286,7 +287,23 @@ def build_server(
         A ready :class:`ThreadingHTTPServer`.
     """
     handler = type("Handler", (_Handler,), {"context": context})
-    return ThreadingHTTPServer((host, port), handler)  # type: ignore[arg-type]
+
+    class Server(ThreadingHTTPServer):
+        """Refuses to share a port with an already-running instance.
+
+        ThreadingHTTPServer sets allow_reuse_address, and on Windows that
+        lets a second process bind a port the first is already serving.
+        Neither errors, and which one receives a given request is not
+        defined. Four instances accumulated that way during development,
+        and every check hit an arbitrary one - so a fix would appear to
+        work, then appear to fail, with nothing in the code to explain it.
+
+        Failing to start is the honest outcome: the port is taken.
+        """
+
+        allow_reuse_address = False
+
+    return Server((host, port), handler)  # type: ignore[arg-type]
 
 
 CHROME_PATHS = (
@@ -337,7 +354,18 @@ def serve(
         port: Port to bind.
         open_browser: Whether to open a browser window on start.
     """
-    server = build_server(context, host=host, port=port)
+    try:
+        server = build_server(context, host=host, port=port)
+    except OSError as exc:
+        raise ConfigurationError(
+            f"Port {port} is already in use, so the dashboard did not start. "
+            f"Another 'omen ui' is most likely still running - stop it, or "
+            f"pass --port to use a different one. "
+            f"The extension talks to {port}, so leaving a stale instance "
+            f"there means it answers with whatever profile it loaded at "
+            f"startup, not the current one."
+        ) from exc
+
     url = f"http://{host}:{port}"
     log.info("web.serving", url=url)
 

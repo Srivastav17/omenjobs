@@ -133,6 +133,12 @@ class Screening(BaseModel):
 
     legally_authorized: str = ""      # authorised to work in the country
     work_status: str = ""             # citizen / work visa / needs sponsorship
+    # Separate from work_status on purpose. "Indian citizen" recorded as a
+    # work authorisation does not answer "Nationality", and reading one
+    # out of the other is the kind of inference that puts a wrong answer
+    # on a real application.
+    nationality: str = ""             # e.g. "India|Indian"
+    citizenship: str = ""             # e.g. "India|Indian"
     requires_sponsorship: str = ""    # now or in future
     related_to_employee: str = ""     # family/personal relationship at the company
     previously_employed: str = ""     # worked there before

@@ -230,6 +230,59 @@ function norm(text) {
   return (text || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+/** Whether two option texts are the same allowing one trailing "s". */
+function sameOption(a, b) {
+  const x = norm(a);
+  const y = norm(b);
+  if (x === y) return true;
+  const trim = (t) => (t.endsWith("s") ? t.slice(0, -1) : t);
+  return trim(x) === trim(y);
+}
+
+/**
+ * Open a custom dropdown and click the matching option.
+ *
+ * Accenture's Nationality and Citizenship controls are not selects and
+ * not comboboxes - they are a div that opens a menu elsewhere in the
+ * document. Neither selectOption nor fillCombobox can touch them, so
+ * both reported "option not offered" for a value that was answered
+ * correctly and simply had nowhere to go.
+ *
+ * This opens the control and clicks the option by its visible text,
+ * which is what a person does. It matches exactly, never approximately.
+ */
+async function clickAndPick(el, value) {
+  const before = new Set(
+    [...document.querySelectorAll("[role=option], li, [class*=option]")]
+  );
+
+  el.click();
+  await pause(400);
+
+  const candidates = [
+    ...document.querySelectorAll(
+      "[role=option], [role=menuitem], li, [class*=option], [class*=item]"
+    ),
+  ].filter((node) => {
+    if (before.has(node) && node.offsetParent === null) return false;
+    const rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && node.innerText;
+  });
+
+  for (const wanted of value.split("|").map((v) => v.trim()).filter(Boolean)) {
+    const match = candidates.find((node) => sameOption(node.innerText, wanted));
+    if (match) {
+      match.click();
+      await pause(250);
+      return true;
+    }
+  }
+
+  // Leave the menu closed rather than hanging open over the next field.
+  el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  return false;
+}
+
 function pause(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -329,9 +382,11 @@ async function run() {
         else skipped.push({ label: answer.label, reason: "option not offered" });
       } else if (tag === "select") {
         if (selectOption(el, answer.value)) filled++;
+        else if (await clickAndPick(el, answer.value)) filled++;
         else skipped.push({ label: answer.label, reason: "option not offered" });
       } else if (el.getAttribute("role") === "combobox") {
         if (await fillCombobox(el, answer.value)) filled++;
+        else if (await clickAndPick(el, answer.value)) filled++;
         else skipped.push({ label: answer.label, reason: "option not offered" });
       } else if (el.type === "checkbox") {
         if (["yes", "true", "1"].includes(answer.value.toLowerCase()) && !el.checked) {
