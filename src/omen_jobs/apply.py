@@ -264,24 +264,34 @@ class ApplyService:
             if hasattr(adapter, "reveal_form"):
                 await adapter.reveal_form(target)
 
-            fields = await adapter.discover(target)
-            generic_fields = await fallback.discover(target)
-            if len(generic_fields) > len(fields):
-                log.info(
-                    "form.using_generic",
-                    site=packet.job.site,
-                    site_fields=len(fields),
-                    generic_fields=len(generic_fields),
-                )
-                adapter, fields = fallback, generic_fields
-
             captcha = await _detect_captcha(page, adapter)
-            plan = adapter.plan(
-                fields,
-                profile=self._profile,
-                resume_path=packet.resume_path,
-                captcha_present=captcha,
-            )
+
+            def build(chosen: Any, discovered: list[Any]) -> Any:
+                return chosen.plan(
+                    discovered,
+                    profile=self._profile,
+                    resume_path=packet.resume_path,
+                    captcha_present=captcha,
+                )
+
+            fields = await adapter.discover(target)
+            plan = build(adapter, fields)
+
+            # Compare what each adapter can actually FILL, not what it can
+            # see. Both find the same inputs on a hand-built form; the
+            # site adapter recognises almost none of them because it
+            # matches on ids the form does not have.
+            if adapter is not fallback:
+                generic_fields = await fallback.discover(target)
+                generic_plan = build(fallback, generic_fields)
+                if len(generic_plan.entries) > len(plan.entries):
+                    log.info(
+                        "form.using_generic",
+                        site=packet.job.site,
+                        site_fills=len(plan.entries),
+                        generic_fills=len(generic_plan.entries),
+                    )
+                    adapter, plan = fallback, generic_plan
             failures = await adapter.apply_plan(target, plan)
 
             screenshot = await driver.capture_failure(page, f"{packet.job.site}-filled")
