@@ -577,10 +577,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
  * number into somebody's search field.
  */
 function looksLikeApplication(fields) {
-  if (fields.length < 4) return false;
+  if (!fields.length) return false;
 
   const url = location.href.toLowerCase();
-  const onApplyPage = /apply|career|job|candidate|recruit|hiring|greenhouse|lever|workday|keka|icims/.test(
+  const onApplyPage = /apply|career|job|candidate|recruit|hiring|greenhouse|lever|workday|keka|icims|forms\.gle|docs\.google\.com\/forms/.test(
     url
   );
   if (!onApplyPage) return false;
@@ -588,8 +588,15 @@ function looksLikeApplication(fields) {
   // A login page has few fields and a password. Neither belongs here.
   if (fields.some((f) => f.type === "password")) return false;
 
+  // A step whose only control is a file input is still an application
+  // step - Workday opens with exactly that, one unlabelled upload and
+  // nothing else. Requiring four fields skipped the page the resume was
+  // meant for.
+  if (fields.some((f) => f.type === "file")) return true;
+
+  if (fields.length < 3) return false;
   const labels = fields.map((f) => (f.label || "").toLowerCase()).join(" ");
-  return /name|email|resume|experience|phone/.test(labels);
+  return /name|email|resume|experience|phone|number|authoriz|sponsor/.test(labels);
 }
 
 /**
@@ -602,7 +609,7 @@ function looksLikeApplication(fields) {
  */
 async function announceAndFill() {
   const fields = scan();
-  if (!looksLikeApplication(fields)) return;
+  if (!looksLikeApplication(fields)) return null;
 
   try {
     await chrome.runtime.sendMessage({
@@ -624,9 +631,68 @@ async function announceAndFill() {
   }
 }
 
-// Forms are rendered after load on every ATS worth naming, so waiting a
-// beat finds fields that an immediate scan misses entirely.
-if (!window.__omenAnnounced) {
-  window.__omenAnnounced = true;
-  setTimeout(announceAndFill, 2500);
+/**
+ * Watch for a form appearing, and fill it when one does.
+ *
+ * A single timed scan after load is not enough. Every serious ATS is a
+ * single-page app: Workday moves through seven steps and Google Forms
+ * through several sections without ever reloading, so a one-shot scan
+ * sees the first screen and nothing after it. That is why filling still
+ * had to be triggered by hand on every step.
+ *
+ * The signature is the set of field labels. Refilling the same screen
+ * repeatedly would fight the user's own edits, so work only happens when
+ * the set actually changes.
+ */
+function watchForForms() {
+  let signature = "";
+  let timer = null;
+  let busy = false;
+
+  const check = async () => {
+    if (busy) return;
+    const fields = scan();
+    const next = fields.map((f) => `${f.label}|${f.type}`).join("~");
+    if (!next || next === signature) return;
+    if (!looksLikeApplication(fields)) return;
+
+    signature = next;
+    busy = true;
+    try {
+      await announceAndFill();
+    } finally {
+      busy = false;
+    }
+  };
+
+  const schedule = () => {
+    clearTimeout(timer);
+    // Debounced: an SPA mutates the DOM continuously while rendering,
+    // and scanning mid-render finds half a form.
+    timer = setTimeout(check, 1200);
+  };
+
+  new MutationObserver(schedule).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+  });
+
+  // A route change that swaps content without touching the DOM tree the
+  // observer watches still needs to be noticed.
+  for (const method of ["pushState", "replaceState"]) {
+    const original = history[method];
+    history[method] = function (...args) {
+      const result = original.apply(this, args);
+      schedule();
+      return result;
+    };
+  }
+  window.addEventListener("popstate", schedule);
+
+  schedule();
+}
+
+if (!window.__omenWatching) {
+  window.__omenWatching = true;
+  watchForForms();
 }
