@@ -10,9 +10,13 @@ from __future__ import annotations
 from functools import cached_property
 from pathlib import Path
 
+from omen_jobs.ai.analyzer import JobAnalyzer
+from omen_jobs.ai.client import AIClient
+from omen_jobs.analysis import AnalysisService
 from omen_jobs.browser.session import SessionStore
 from omen_jobs.config.profile import UserProfile, load_profile
 from omen_jobs.config.settings import Settings, load_settings
+from omen_jobs.core.exceptions import ConfigurationError
 from omen_jobs.core.logging import configure_logging, get_logger
 from omen_jobs.core.paths import ProjectPaths, resolve_paths
 from omen_jobs.search import SearchService
@@ -125,6 +129,59 @@ class AppContext:
     def search_criteria(self) -> SearchCriteria:
         """Build search criteria from the configured search settings."""
         return SearchCriteria.from_settings(self._settings.search)
+
+    def master_resume(self) -> str:
+        """Read the master resume.
+
+        Returns:
+            The resume as markdown.
+
+        Raises:
+            ConfigurationError: If the file is missing or empty. Scoring
+                without a resume would produce confident nonsense, so this
+                fails rather than proceeding with a blank one.
+        """
+        path = self._settings.master_resume_path
+        if not path.is_file():
+            raise ConfigurationError(
+                "No master resume found. Put your resume there, or point "
+                "documents.master_resume at it in config/config.yaml.",
+                path=str(path),
+            )
+        text = path.read_text(encoding="utf-8").strip()
+        if not text:
+            raise ConfigurationError("The master resume is empty", path=str(path))
+        return text
+
+    def analysis_service(self, *, threshold: float | None = None) -> AnalysisService:
+        """Build the analysis service.
+
+        Args:
+            threshold: Override the configured application threshold.
+
+        Returns:
+            An :class:`AnalysisService`. The caller owns the underlying
+            client and should close it when finished.
+
+        Raises:
+            ConfigurationError: If the resume or profile is unusable.
+        """
+        client = AIClient.from_settings(self._settings.ai)
+        analyzer = JobAnalyzer(
+            client,
+            model=self._settings.ai.models.analysis,
+            resume=self.master_resume(),
+            profile=self.profile if self.has_profile() else None,
+        )
+        return AnalysisService(
+            self.uow,
+            analyzer,
+            threshold=(
+                threshold
+                if threshold is not None
+                else self._settings.application.min_score_to_apply
+            ),
+        )
 
     @cached_property
     def profile(self) -> UserProfile:

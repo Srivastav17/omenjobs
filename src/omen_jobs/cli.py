@@ -11,7 +11,7 @@ import asyncio
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
@@ -243,6 +243,135 @@ async def _run_search(service: SearchService, criteria: SearchCriteria) -> Searc
         return await service.run(criteria)
     finally:
         await service.close()
+
+
+@app.command()
+def analyze(
+    limit: Annotated[
+        int, typer.Option("--limit", "-n", help="Maximum jobs to analyse.")
+    ] = 50,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Re-analyse jobs that already have a current score."),
+    ] = False,
+) -> None:
+    """Score stored jobs against your resume using the configured model."""
+    context = _load_context()
+
+    try:
+        service = context.analysis_service()
+    except OmenError as exc:
+        error_console.print(f"[bold red]Cannot analyse:[/] {exc}")
+        context.close()
+        raise typer.Exit(code=1) from exc
+
+    pending = service.pending(limit=limit, force=force)
+    if not pending:
+        console.print(
+            "[yellow]Nothing to analyse.[/] Every stored job with a description "
+            "already has a current score. Run [bold]omen search[/] for more jobs, "
+            "or [bold]omen analyze --force[/] to re-score."
+        )
+        context.close()
+        return
+
+    console.print(
+        f"Analysing [bold]{len(pending)}[/] job(s) with "
+        f"[bold]{context.settings.ai.models.analysis}[/] ..."
+    )
+
+    try:
+        report = asyncio.run(_run_analysis(service, limit, force))
+    except OmenError as exc:
+        error_console.print(f"[bold red]Analysis failed:[/] {exc}")
+        context.close()
+        raise typer.Exit(code=1) from exc
+
+    table = Table(title="Analysis results", header_style="bold cyan")
+    table.add_column("Score", justify="right")
+    table.add_column("Verdict")
+    table.add_column("Title")
+    table.add_column("Company")
+
+    ordered = sorted(report.analysed, key=lambda pair: pair[1].score, reverse=True)
+    for job, analysis in ordered:
+        table.add_row(
+            _score_markup(analysis.score),
+            _verdict_markup(analysis.recommendation.value),
+            job.title[:44],
+            job.company[:18],
+        )
+    console.print(table)
+
+    threshold = context.settings.application.min_score_to_apply
+    passing = report.recommended(threshold)
+    console.print(
+        f"\n[bold]{len(passing)}[/] of [bold]{report.total_analysed}[/] "
+        f"cleared the {threshold:.0f} threshold."
+    )
+    if report.failed:
+        error_console.print(f"[yellow]{len(report.failed)} job(s) could not be analysed.[/]")
+    console.print("Run [bold]omen ui[/] to read the full reasoning in a browser.")
+
+    context.close()
+
+
+async def _run_analysis(service: Any, limit: int, force: bool) -> Any:
+    """Run analysis and release the AI client afterwards."""
+    try:
+        return await service.run(limit=limit, force=force)
+    finally:
+        await service._analyzer._client.close()
+
+
+def _score_markup(score: float) -> str:
+    """Colour a score by band so a scan reads at a glance."""
+    if score >= 85:
+        return f"[bold green]{score:.0f}[/]"
+    if score >= 70:
+        return f"[green]{score:.0f}[/]"
+    if score >= 50:
+        return f"[yellow]{score:.0f}[/]"
+    return f"[dim]{score:.0f}[/]"
+
+
+def _verdict_markup(verdict: str) -> str:
+    """Colour a recommendation consistently with the score bands."""
+    return {
+        "strong_apply": "[bold green]strong apply[/]",
+        "apply": "[green]apply[/]",
+        "stretch": "[yellow]stretch[/]",
+        "skip": "[dim]skip[/]",
+    }.get(verdict, verdict)
+
+
+@app.command()
+def ui(
+    port: Annotated[int, typer.Option("--port", "-p", help="Port to serve on.")] = 8787,
+    host: Annotated[str, typer.Option("--host", help="Address to bind.")] = "127.0.0.1",
+    open_browser: Annotated[
+        bool, typer.Option("--open/--no-open", help="Open a browser automatically.")
+    ] = True,
+) -> None:
+    """Serve the dashboard in a browser."""
+    from omen_jobs.web.server import serve
+
+    context = _load_context()
+    url = f"http://{host}:{port}"
+    console.print(
+        Panel(
+            f"Dashboard running at [bold cyan]{url}[/]\n\n"
+            "Press Ctrl+C to stop.",
+            title="OMEN Jobs UI",
+            border_style="cyan",
+        )
+    )
+    try:
+        serve(context, host=host, port=port, open_browser=open_browser)
+    except KeyboardInterrupt:
+        console.print("\nStopped.")
+    finally:
+        context.close()
 
 
 @auth_app.command("login")

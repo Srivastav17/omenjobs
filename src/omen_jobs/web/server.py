@@ -1,0 +1,182 @@
+"""Local dashboard server.
+
+The standard library's HTTP server, deliberately. A local read-only view
+over a SQLite file does not justify a web framework dependency, and the
+whole surface is three routes.
+
+Binds to localhost by default. The database holds a resume, contact
+details, and job history, so exposing it on a LAN interface is opt-in
+rather than the default.
+"""
+
+from __future__ import annotations
+
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
+
+from omen_jobs.core.logging import get_logger
+from omen_jobs.models.analysis import JobAnalysis
+from omen_jobs.models.job import Job, JobStatus
+from omen_jobs.storage.unit_of_work import UnitOfWork
+from omen_jobs.web import render
+
+if TYPE_CHECKING:  # pragma: no cover
+    from omen_jobs.context import AppContext
+
+log = get_logger(__name__)
+
+
+def collect_rows(uow: UnitOfWork) -> list[tuple[Job, JobAnalysis | None]]:
+    """Load every job with its latest analysis, best score first.
+
+    Unscored jobs sort last: the point of the list is to surface what is
+    worth acting on, and an unscored job carries no signal yet.
+
+    Args:
+        uow: Unit of work to read through.
+
+    Returns:
+        Pairs of job and its latest analysis.
+    """
+    jobs: list[Job] = []
+    for status in JobStatus:
+        jobs.extend(uow.jobs.list_by_status(status, limit=500))
+
+    seen: set[int] = set()
+    rows: list[tuple[Job, JobAnalysis | None]] = []
+    for job in jobs:
+        if job.id is None or job.id in seen:
+            continue
+        seen.add(job.id)
+        rows.append((job, uow.analyses.latest_for_job(job.id)))
+
+    return sorted(
+        rows,
+        key=lambda pair: (pair[1] is None, -(pair[1].score if pair[1] else 0)),
+    )
+
+
+class _Handler(BaseHTTPRequestHandler):
+    """Serves the dashboard. One instance per request."""
+
+    context: AppContext  # injected by :func:`serve`
+
+    def do_GET(self) -> None:  # noqa: N802 - name fixed by BaseHTTPRequestHandler
+        """Route a GET request."""
+        path = urlparse(self.path).path.rstrip("/") or "/"
+
+        try:
+            if path == "/":
+                self._send_html(self._dashboard())
+            elif path.startswith("/job/"):
+                self._send_html(self._job(path.rsplit("/", 1)[-1]))
+            elif path == "/favicon.ico":
+                self.send_response(204)
+                self.end_headers()
+            else:
+                self._send_html(
+                    render.page("Not found", "<h1>Not found</h1><a href='/'>Back</a>"),
+                    status=404,
+                )
+        except Exception as exc:  # a dashboard must not die on one bad row
+            log.exception("web.request_failed", path=path)
+            self._send_html(
+                render.page(
+                    "Error",
+                    f"<h1>Something broke</h1><pre>{type(exc).__name__}: {exc}</pre>"
+                    "<a href='/'>Back</a>",
+                ),
+                status=500,
+            )
+
+    def _dashboard(self) -> str:
+        """Render the index page."""
+        uow = self.context.uow
+        rows = collect_rows(uow)
+        analysed = sum(1 for _, analysis in rows if analysis is not None)
+        return render.dashboard(
+            stats=self.context.tracker.stats(),
+            rows=rows,
+            threshold=self.context.settings.application.min_score_to_apply,
+            analysed_count=analysed,
+        )
+
+    def _job(self, raw_id: str) -> str:
+        """Render a job detail page."""
+        try:
+            job_id = int(raw_id)
+        except ValueError:
+            return render.page("Not found", "<h1>Not found</h1><a href='/'>Back</a>")
+
+        job = self.context.uow.jobs.get(job_id)
+        if job is None:
+            return render.page("Not found", "<h1>No such job</h1><a href='/'>Back</a>")
+        return render.job_detail(job, self.context.uow.analyses.latest_for_job(job_id))
+
+    def _send_html(self, body: str, *, status: int = 200) -> None:
+        """Write an HTML response."""
+        payload = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        # Local data, never cached: the whole point is seeing current state.
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        """Route access logs through structlog instead of stderr."""
+        log.debug("web.request", detail=fmt % args)
+
+
+def build_server(
+    context: AppContext, *, host: str = "127.0.0.1", port: int = 8787
+) -> ThreadingHTTPServer:
+    """Construct the HTTP server without starting it.
+
+    Args:
+        context: The application context the handler reads through.
+        host: Address to bind.
+        port: Port to bind.
+
+    Returns:
+        A ready :class:`ThreadingHTTPServer`.
+    """
+    handler = type("Handler", (_Handler,), {"context": context})
+    return ThreadingHTTPServer((host, port), handler)  # type: ignore[arg-type]
+
+
+def serve(
+    context: AppContext,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8787,
+    open_browser: bool = True,
+) -> None:
+    """Run the dashboard until interrupted.
+
+    Args:
+        context: The application context.
+        host: Address to bind.
+        port: Port to bind.
+        open_browser: Whether to open a browser window on start.
+    """
+    server = build_server(context, host=host, port=port)
+    url = f"http://{host}:{port}"
+    log.info("web.serving", url=url)
+
+    if open_browser:
+        # Delayed so the server is accepting connections before the tab
+        # opens; otherwise the first load can race and show an error.
+        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+
+
+__all__ = ["build_server", "collect_rows", "serve"]
