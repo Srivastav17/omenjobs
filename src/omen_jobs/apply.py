@@ -54,6 +54,7 @@ class FillOutcome:
     screenshot: Path | None = None
     final_url: str = ""
     suggestions: list[Any] = field(default_factory=list)
+    confirmation: Any = None
 
     @property
     def looks_submitted(self) -> bool:
@@ -337,7 +338,16 @@ class ApplyService:
             # the user's.
             wait_for_user()
 
+            # Read the page the user was left on. Greenhouse and most ATS
+            # replace the form with a confirmation, so this is real
+            # evidence about whether the submission landed - reported as
+            # evidence, never used to record the outcome on its own.
             landed_url = page.url
+            confirmation = await _read_confirmation(page)
+            if confirmation.confirmed:
+                confirmation.screenshot = await driver.capture_failure(
+                    page, f"{packet.job.site}-confirmation"
+                )
             await context.close()
         finally:
             await driver.close()
@@ -348,6 +358,7 @@ class ApplyService:
             screenshot=screenshot,
             final_url=landed_url,
             suggestions=suggestions,
+            confirmation=confirmation,
         )
 
     async def _answer_unmapped(self, target: Any, plan: Any, adapter: Any) -> list[Any]:
@@ -430,6 +441,77 @@ class ApplyService:
         return {k: v for k, v in answers.items() if v}
 
 
+# Phrases an ATS shows once an application is in. Deliberately specific:
+# "thank you" alone appears on plenty of pages that submitted nothing.
+_CONFIRMATION_MARKERS = (
+    "application submitted",
+    "application received",
+    "we have received your application",
+    "we've received your application",
+    "thank you for applying",
+    "thanks for applying",
+    "your application has been",
+    "successfully submitted",
+    "application complete",
+)
+
+_FORM_STILL_PRESENT = ("submit application", "first name", "resume/cv")
+
+
+@dataclass(slots=True)
+class Confirmation:
+    """Evidence about whether a submission actually landed.
+
+    Args:
+        confirmed: A confirmation message was found on the page.
+        form_still_present: The form is still showing, which usually means
+            nothing was sent.
+        matched: The phrase that was matched.
+        url: Where the browser ended up.
+        screenshot: The confirmation page, captured as a record.
+    """
+
+    confirmed: bool = False
+    form_still_present: bool = False
+    matched: str = ""
+    url: str = ""
+    screenshot: Path | None = None
+
+    @property
+    def verdict(self) -> str:
+        """A short human-readable reading of the evidence."""
+        if self.confirmed:
+            return f"confirmation found: {self.matched!r}"
+        if self.form_still_present:
+            return "the form is still on screen - it looks unsent"
+        return "no confirmation found, and the form is gone - unclear"
+
+
+async def _read_confirmation(page: Any) -> Confirmation:
+    """Look for evidence that the application was submitted.
+
+    Never decides the outcome. The user is still asked; this only tells
+    them what the page says, because inferring submission from a page and
+    recording it as fact corrupts the history whenever the guess is wrong.
+    """
+    result = Confirmation(url=getattr(page, "url", "") or "")
+    try:
+        body = (await page.inner_text("body")).lower()
+    except Exception:
+        return result
+
+    for marker in _CONFIRMATION_MARKERS:
+        if marker in body:
+            result.confirmed = True
+            result.matched = marker
+            break
+
+    result.form_still_present = sum(
+        1 for marker in _FORM_STILL_PRESENT if marker in body
+    ) >= 2
+    return result
+
+
 async def _detect_captcha(page: Any, adapter: Any) -> bool:
     """Ask the adapter about CAPTCHAs, falling back to a page scan.
 
@@ -458,4 +540,10 @@ def _single_entry_plan(field_: Any, value: str) -> FillPlan:
     return plan
 
 
-__all__ = ["ApplicationPacket", "ApplyService", "FillOutcome", "SubmitMode"]
+__all__ = [
+    "ApplicationPacket",
+    "ApplyService",
+    "Confirmation",
+    "FillOutcome",
+    "SubmitMode",
+]

@@ -607,7 +607,20 @@ def apply(
         console.print("\nOpened the posting in your browser.")
 
     console.print()
-    submitted = typer.confirm("Did you submit the application?", default=False)
+
+    # The page is evidence, not a decision: it seeds the default answer so
+    # the common case is one keypress, but the user still confirms.
+    default_answer = False
+    confirmation = getattr(locals().get("outcome", None), "confirmation", None)
+    if confirmation is not None:
+        console.print(f"[dim]Page check: {confirmation.verdict}[/]")
+        if confirmation.screenshot:
+            console.print(f"[dim]Saved: {confirmation.screenshot}[/]")
+        default_answer = confirmation.confirmed
+
+    submitted = typer.confirm(
+        "Did you submit the application?", default=default_answer
+    )
 
     if submitted:
         service.mark_submitted(packet)
