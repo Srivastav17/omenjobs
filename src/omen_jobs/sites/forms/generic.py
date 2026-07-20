@@ -468,7 +468,10 @@ async def fill_combobox(target: Any, locator: Any, value: str) -> None:
     # country list mounted, so every dropdown appeared to be offering
     # "Afghanistan, Albania, Algeria" and nothing ever matched.
     listbox_id = await locator.get_attribute("aria-controls")
-    scope = f"#{listbox_id}" if listbox_id else None
+    # An attribute selector rather than "#id": react-select generates ids
+    # containing characters that are invalid in a CSS id selector, and the
+    # click then fails with a SyntaxError instead of finding the option.
+    scope = f'[id="{listbox_id}"]' if listbox_id else None
 
     if scope:
         option_locator = target.locator(f"{scope} [role=option]")
@@ -478,9 +481,16 @@ async def fill_combobox(target: Any, locator: Any, value: str) -> None:
         ).locator("[role=option]")
 
     try:
-        await option_locator.first.wait_for(state="visible", timeout=4000)
-    except Exception as exc:
-        raise ValueError("the option list did not open") from exc
+        await option_locator.first.wait_for(state="visible", timeout=6000)
+    except Exception:
+        # Some widgets only render the menu on a second interaction, and
+        # a page filling many dropdowns in sequence can still be settling.
+        await locator.click()
+        await target.wait_for_timeout(900)
+        try:
+            await option_locator.first.wait_for(state="visible", timeout=4000)
+        except Exception as exc:
+            raise ValueError("the option list did not open") from exc
 
     options = [text.strip() for text in await option_locator.all_inner_texts()]
     if not options:

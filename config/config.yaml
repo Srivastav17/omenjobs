@@ -18,12 +18,11 @@ search:
     - "Head of Product"
     - "AI Product Manager"
     - "Product Lead"
+  # Hyderabad only. Globally-remote postings still pass: a role advertised
+  # as plain "Remote" or "Remote Global" names no region, so it is open
+  # from anywhere. Region-locked remote ("Remote - US") is still excluded.
   locations:
     - "Hyderabad"
-    - "Bengaluru"
-    - "Bangalore"
-    - "India"
-    - "Remote"
   experience_years: 18
   min_salary: 0
   currency: "INR"
