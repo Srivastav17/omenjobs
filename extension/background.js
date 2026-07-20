@@ -52,7 +52,24 @@ async function fetchResume(jobId) {
   return { name, base64: btoa(binary) };
 }
 
+async function announce(payload) {
+  const response = await fetch(`${OMEN}/api/form-seen`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new Error(`announce returned HTTP ${response.status}`);
+  return response.json();
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.action === "omen-form-seen") {
+    announce({ url: message.url, title: message.title, fields: message.fields })
+      .then((r) => sendResponse({ ok: true, ...r }))
+      .catch((e) => sendResponse({ ok: false, error: e.message }));
+    return true;
+  }
+
   if (message?.action === "omen-resume") {
     fetchResume(message.jobId)
       .then((file) => sendResponse({ ok: true, file }))

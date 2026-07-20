@@ -771,6 +771,53 @@ def auth_logout(
 
 
 @app.command()
+def forms() -> None:
+    """Show application forms the browser extension has seen.
+
+    The extension can see forms this tool cannot reach on its own -
+    anything behind a login. It reports each one here, so what is open in
+    the browser is visible from the terminal without being described.
+    """
+    import json as _json
+    from pathlib import Path as _Path
+
+    context = _load_context()
+    path = _Path(context.settings.paths.data_dir) / "forms_seen.json"
+
+    try:
+        history = _json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        console.print(
+            "[yellow]No forms recorded yet.[/yellow] The extension reports a "
+            "form when one opens - check it is loaded and 'omen ui' is running."
+        )
+        return
+
+    table = Table(title="Forms seen in the browser", header_style="bold cyan")
+    table.add_column("Seen", style="dim")
+    table.add_column("Fields", justify="right")
+    table.add_column("Page")
+
+    for entry in history[:15]:
+        table.add_row(
+            entry.get("seen_at", "")[:16].replace("T", " "),
+            str(len(entry.get("fields", []))),
+            (entry.get("title") or entry.get("url", ""))[:70],
+        )
+    console.print(table)
+
+    if history:
+        newest = history[0]
+        console.print("")
+        console.print(f"[dim]{newest.get('url', '')}[/dim]")
+        labels = [f for f in newest.get("fields", []) if f]
+        if labels:
+            console.print("[bold]Fields on the most recent:[/bold]")
+            for label in labels[:25]:
+                console.print(f"  - {label}")
+
+
+@app.command()
 def sites() -> None:
     """List site plugins and what each one can do."""
     context = _load_context()

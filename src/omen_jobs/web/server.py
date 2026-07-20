@@ -143,7 +143,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 - name fixed by the base class
         """Answer a batch of form fields for the browser extension."""
-        if urlparse(self.path).path.rstrip("/") != "/api/answer":
+        route = urlparse(self.path).path.rstrip("/")
+
+        if route == "/api/form-seen":
+            self._record_form()
+            return
+
+        if route != "/api/answer":
             self._send_json({"error": "not found"}, status=404)
             return
 
@@ -161,6 +167,52 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         self._send_json(payload)
+
+    def _record_form(self) -> None:
+        """Note that the browser is sitting on an application form.
+
+        The extension is the only thing that can see a form behind a
+        login, so it says so here. Without this the user has to describe
+        what is on screen, which is slow and lossy - and the whole point
+        of the extension is that it is already looking at the page.
+
+        Written to a file rather than kept in memory so it survives a
+        restart and can be read by anything, including a person.
+        """
+        import json as _json
+        from datetime import datetime, timezone
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = _json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            self._send_json({"error": f"bad request: {exc}"}, status=400)
+            return
+
+        record = {
+            "seen_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "url": str(payload.get("url", ""))[:500],
+            "title": str(payload.get("title", ""))[:200],
+            "fields": [str(f)[:120] for f in (payload.get("fields") or [])][:60],
+        }
+
+        path = Path(self.context.settings.paths.data_dir) / "forms_seen.json"
+        try:
+            history = _json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(history, list):
+                history = []
+        except (OSError, ValueError):
+            history = []
+
+        # Newest first, bounded. The same form re-announces on every
+        # navigation within a multi-step wizard, so a long history is
+        # mostly repeats of one application.
+        history = [record] + [h for h in history if h.get("url") != record["url"]]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_json.dumps(history[:25], indent=2), encoding="utf-8")
+
+        log.info("web.form_seen", url=record["url"], fields=len(record["fields"]))
+        self._send_json({"ok": True, "recorded": len(record["fields"])})
 
     def _add_resume_answers(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Ask the model about anything the rules left unanswered.

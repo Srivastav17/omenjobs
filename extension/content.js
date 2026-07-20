@@ -457,3 +457,66 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   return false;
 });
+
+/**
+ * Whether this page looks like a job application rather than a login,
+ * a search box, or a newsletter signup.
+ *
+ * Deliberately strict. Announcing a page is harmless, but filling one is
+ * not, and the cost of a false positive is this tool typing a phone
+ * number into somebody's search field.
+ */
+function looksLikeApplication(fields) {
+  if (fields.length < 4) return false;
+
+  const url = location.href.toLowerCase();
+  const onApplyPage = /apply|career|job|candidate|recruit|hiring|greenhouse|lever|workday|keka|icims/.test(
+    url
+  );
+  if (!onApplyPage) return false;
+
+  // A login page has few fields and a password. Neither belongs here.
+  if (fields.some((f) => f.type === "password")) return false;
+
+  const labels = fields.map((f) => (f.label || "").toLowerCase()).join(" ");
+  return /name|email|resume|experience|phone/.test(labels);
+}
+
+/**
+ * Tell the local server what is on screen, then fill it.
+ *
+ * The extension is the only thing that can see a form behind a login, so
+ * it reports one as soon as it appears. Filling follows automatically
+ * because that is the point - but submitting never does, which is the
+ * one line this tool does not cross.
+ */
+async function announceAndFill() {
+  const fields = scan();
+  if (!looksLikeApplication(fields)) return;
+
+  try {
+    await chrome.runtime.sendMessage({
+      action: "omen-form-seen",
+      url: location.href,
+      title: document.title,
+      fields: fields.map((f) => f.label || f.name || f.type),
+    });
+  } catch {
+    // The server being down must not stop the fill; the popup reports it.
+  }
+
+  const result = await run();
+  if (result?.ok) {
+    console.info(
+      `OMEN filled ${result.filled} of ${result.total} fields. ` +
+        `Nothing was submitted - check every value before you do.`
+    );
+  }
+}
+
+// Forms are rendered after load on every ATS worth naming, so waiting a
+// beat finds fields that an immediate scan misses entirely.
+if (!window.__omenAnnounced) {
+  window.__omenAnnounced = true;
+  setTimeout(announceAndFill, 2500);
+}
