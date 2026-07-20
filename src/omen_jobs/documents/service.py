@@ -12,13 +12,16 @@ answerable when they call in June.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from omen_jobs.ai.tailor import ResumeTailor, TailoredResume
 from omen_jobs.config.profile import UserProfile
+from omen_jobs.core.exceptions import OmenError
 from omen_jobs.core.logging import get_logger
-from omen_jobs.documents import guard, pdf
+from omen_jobs.documents import guard, pdf, review
+from omen_jobs.documents.review import ReviewReport
 from omen_jobs.models.document import Document, DocumentType
 from omen_jobs.models.job import Job
 from omen_jobs.storage.unit_of_work import UnitOfWork
@@ -126,11 +129,21 @@ class GeneratedResume:
     markdown_path: Path
     pdf_path: Path | None
     report: guard.GuardReport
+    review: ReviewReport = field(default_factory=ReviewReport)
 
     @property
     def is_clean(self) -> bool:
         """Whether the guard found nothing to flag."""
         return self.report.is_clean
+
+    @property
+    def is_ready_to_send(self) -> bool:
+        """Whether both the guard and the review are satisfied.
+
+        This is the question that matters before an application: clean of
+        fabrication *and* free of blocking review findings.
+        """
+        return self.report.is_clean and self.review.is_ready
 
 
 class DocumentService:
@@ -152,12 +165,14 @@ class DocumentService:
         master_resume: str,
         profile: UserProfile,
         output_dir: Path,
+        reviewer: Any = None,
     ) -> None:
         self._uow = uow
         self._tailor = tailor
         self._master = master_resume
         self._profile = profile
         self._output_dir = output_dir
+        self._reviewer = reviewer
 
     async def generate(self, job: Job) -> GeneratedResume:
         """Tailor, verify, render, and store a resume for one job.
@@ -184,6 +199,30 @@ class DocumentService:
             contact=self._contact_line(),
             passthrough=extract_passthrough_sections(self._master),
         )
+
+        # The pre-application review runs on the rendered document, since
+        # that is what an employer actually receives - a section lost in
+        # rendering would pass a check made against the structured object.
+        review_report = review.review_structure(
+            master_resume=self._master,
+            tailored=tailored,
+            rendered_markdown=markdown,
+            profile=self._profile,
+            job=job,
+        )
+
+        if self._reviewer is not None:
+            try:
+                findings, overall = await self._reviewer.review(
+                    job=job, rendered_markdown=markdown
+                )
+                review_report.findings.extend(findings)
+                review_report.overall = overall
+            except OmenError as exc:
+                # The structural review already ran and is the half that
+                # catches missing facts. Losing the editorial pass should
+                # not discard a usable resume.
+                log.warning("documents.review_failed", job_id=job.id, error=str(exc))
 
         version = self._uow.documents.next_version(job.id, DocumentType.RESUME)
         stem = self._filename_stem(job, version)
@@ -228,11 +267,14 @@ class DocumentService:
             markdown_path=markdown_path,
             pdf_path=pdf_path,
             report=report,
+            review=review_report,
         )
 
     async def close(self) -> None:
-        """Release the underlying AI client."""
+        """Release the underlying AI clients."""
         await self._tailor.close()
+        if self._reviewer is not None:
+            await self._reviewer.close()
 
     def _contact_line(self) -> str:
         """Build the one-line contact header."""

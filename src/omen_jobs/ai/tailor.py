@@ -14,6 +14,7 @@ rather than trusting the model to have complied.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -27,6 +28,10 @@ log = get_logger(__name__)
 
 MAX_DESCRIPTION_CHARS = 6000
 MAX_RESUME_CHARS = 10000
+# Applicant tracking systems keyword-match on the skills list, so a short
+# one costs matches for no benefit. Backfilled from the master resume when
+# the model returns fewer.
+MIN_TAILORED_SKILLS = 14
 
 SYSTEM_PROMPT = """\
 You tailor an existing resume to one specific job posting. You are an \
@@ -49,8 +54,13 @@ What you SHOULD do:
 - Rewrite the summary to speak to this specific role, using only facts \
   already evidenced in the master resume.
 - Reorder roles' bullets so the most relevant to this posting come first.
-- Reorder and filter the skills list to lead with what the posting asks \
-  for. Do not add skills that are absent from the master.
+- Reorder the skills list to lead with what the posting asks for. \
+  KEEP AT LEAST 14 SKILLS, and never drop a skill the posting mentions. \
+  Skills are keyword-matched by applicant tracking systems, so a short \
+  list costs the candidate matches for no benefit. Copy skills verbatim \
+  from the master resume - do not invent, rename, or generalise them. \
+  "Cloud Technology" is not an acceptable substitute for "GCP (Google \
+  Cloud Platform)", and "Problem Solving" is not in the master at all.
 - Mirror the posting's terminology where the master resume describes the \
   same thing in different words (e.g. master says "GTM strategy", the \
   posting says "go-to-market" - either is fine, pick theirs).
@@ -101,6 +111,11 @@ TAILOR_SCHEMA: dict[str, Any] = {
 }
 
 
+def _skill_key(value: str) -> str:
+    """Reduce a skill to a comparable key, ignoring case and punctuation."""
+    return re.sub(r"[^a-z0-9+#]+", " ", value.lower()).strip()
+
+
 class TailoredRole(BaseModel):
     """One employment entry in a tailored resume."""
 
@@ -117,6 +132,9 @@ class TailoredResume(BaseModel):
     roles: list[TailoredRole] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
     tailoring_notes: list[str] = Field(default_factory=list)
+    # Skills the model proposed that the master resume does not evidence,
+    # removed before rendering and kept here so the removal is visible.
+    dropped_skills: list[str] = Field(default_factory=list)
     model_name: str = ""
 
     def to_markdown(
@@ -217,10 +235,22 @@ class ResumeTailor:
                 job_id=job.id,
             )
 
+        skills, dropped = self._traceable_skills(
+            [str(s).strip() for s in (reply.get("skills") or []) if str(s).strip()]
+        )
+        if dropped:
+            # The model reliably lifts requirement phrases straight out of
+            # the posting ("Excellent communication skills") and lists them
+            # as the candidate's own. Filtering here rather than only
+            # reporting keeps the resume sendable, and the dropped list is
+            # surfaced so the removal is visible rather than silent.
+            log.info("tailor.untraceable_skills_dropped", count=len(dropped), skills=dropped)
+
         return TailoredResume(
             summary=str(reply.get("summary", "")).strip(),
             roles=roles,
-            skills=[str(s).strip() for s in (reply.get("skills") or []) if str(s).strip()],
+            dropped_skills=dropped,
+            skills=skills,
             tailoring_notes=[
                 str(n).strip()
                 for n in (reply.get("tailoring_notes") or [])
@@ -228,6 +258,52 @@ class ResumeTailor:
             ],
             model_name=self._model,
         )
+
+    def _traceable_skills(self, proposed: list[str]) -> tuple[list[str], list[str]]:
+        """Keep only skills the master resume actually lists.
+
+        Returns the kept skills using the master's own wording, so
+        "Google Cloud" becomes "GCP (Google Cloud Platform)" rather than a
+        looser paraphrase, plus whatever was rejected.
+
+        Args:
+            proposed: Skills the model returned.
+
+        Returns:
+            ``(kept, dropped)``.
+        """
+        from omen_jobs.documents.review import master_skills
+
+        available = master_skills(self._master)
+        if not available:
+            # No parseable skills section to check against; trusting the
+            # model beats emitting a resume with no skills at all.
+            return proposed, []
+
+        lookup = {_skill_key(item): item for item in available}
+        kept: list[str] = []
+        dropped: list[str] = []
+        seen: set[str] = set()
+
+        for skill in proposed:
+            canonical = lookup.get(_skill_key(skill))
+            if canonical is None:
+                dropped.append(skill)
+                continue
+            if _skill_key(canonical) not in seen:
+                seen.add(_skill_key(canonical))
+                kept.append(canonical)
+
+        # Backfill toward the floor from the master's own list, so a model
+        # that returns four skills does not leave the candidate with four.
+        for item in available:
+            if len(kept) >= MIN_TAILORED_SKILLS:
+                break
+            if _skill_key(item) not in seen:
+                seen.add(_skill_key(item))
+                kept.append(item)
+
+        return kept, dropped
 
     async def close(self) -> None:
         """Release the underlying AI client."""

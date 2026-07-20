@@ -12,6 +12,7 @@ from pathlib import Path
 
 from omen_jobs.ai.analyzer import JobAnalyzer
 from omen_jobs.ai.client import AIClient
+from omen_jobs.ai.reviewer import ResumeReviewer
 from omen_jobs.ai.tailor import ResumeTailor
 from omen_jobs.analysis import AnalysisService
 from omen_jobs.browser.session import SessionStore
@@ -204,6 +205,13 @@ class AppContext:
                 "config/profile.example.yaml to config/profile.yaml and fill it in."
             )
         client = AIClient.from_settings(self._settings.ai)
+        # A separate client for the reviewer: the two run in sequence and
+        # sharing one would mean the tailor's close() kills the reviewer.
+        reviewer = ResumeReviewer(
+            AIClient.from_settings(self._settings.ai),
+            model=self._settings.ai.models.analysis,
+            master_resume=resume,
+        )
         return DocumentService(
             self.uow,
             ResumeTailor(
@@ -211,6 +219,7 @@ class AppContext:
                 model=self._settings.ai.models.generation,
                 master_resume=resume,
             ),
+            reviewer=reviewer,
             master_resume=resume,
             profile=self.profile,
             output_dir=self._settings.generated_dir,

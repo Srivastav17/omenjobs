@@ -402,34 +402,66 @@ def tailor(
     table.add_column("Job")
     table.add_column("Company")
     table.add_column("v", justify="right")
-    table.add_column("Checks")
-    table.add_column("File")
+    table.add_column("Skills", justify="right")
+    table.add_column("JD cover", justify="right")
+    table.add_column("Verdict")
 
-    flagged = 0
     for result in results:
-        if result.is_clean:
-            checks = "[green]clean[/]"
+        review = result.review
+        if not result.is_ready_to_send:
+            verdict = "[bold red]do not send[/]"
+        elif review.warnings:
+            verdict = f"[yellow]{len(review.warnings)} warning(s)[/]"
         else:
-            flagged += 1
-            checks = f"[red]{len(result.report.problems)} flagged[/]"
-        target = result.pdf_path or result.markdown_path
+            verdict = "[green]ready[/]"
+
+        coverage = review.jd_skill_coverage
+        coverage_markup = (
+            f"[green]{coverage:.0%}[/]"
+            if coverage >= 0.8
+            else f"[yellow]{coverage:.0%}[/]"
+            if coverage >= 0.5
+            else f"[red]{coverage:.0%}[/]"
+        )
+
         table.add_row(
-            result.job.title[:34],
-            result.job.company[:16],
+            result.job.title[:30],
+            result.job.company[:14],
             str(result.record.version),
-            checks,
-            target.name,
+            str(len(result.tailored.skills)),
+            coverage_markup,
+            verdict,
         )
     console.print(table)
 
-    if flagged:
+    for result in results:
+        problems = result.report.problems
+        findings = result.review.sorted_findings()
+        if not problems and not findings:
+            continue
+
+        console.print(f"\n[bold]{result.job.company}[/] - {result.job.title[:52]}")
+        if result.review.overall:
+            console.print(f"  [dim]{result.review.overall}[/]")
+
+        for problem in problems:
+            console.print(f"  [bold red]FABRICATION[/] {problem}")
+
+        for finding in findings:
+            label = {
+                "blocking": "[bold red]BLOCKING[/]",
+                "warning": "[yellow]WARNING [/]",
+                "suggestion": "[dim]SUGGEST [/]",
+            }[finding.severity.value]
+            console.print(f"  {label} [dim]({finding.category})[/] {finding.message}")
+            if finding.fix:
+                console.print(f"            [dim]-> {finding.fix}[/]")
+
+    unsendable = [r for r in results if not r.is_ready_to_send]
+    if unsendable:
         error_console.print(
-            f"\n[bold yellow]{flagged} resume(s) contain claims not traceable to "
-            "your master resume.[/] Review before sending:"
+            f"\n[bold red]{len(unsendable)} resume(s) should not be sent as-is.[/]"
         )
-        for result in results:
-            for problem in result.report.problems:
-                error_console.print(f"  [dim]{result.job.company}:[/] {problem}")
 
     console.print(f"\nWritten to [bold]{context.settings.generated_dir}[/]")
     console.print("Run [bold]omen ui[/] to review them alongside each posting.")

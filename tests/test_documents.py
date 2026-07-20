@@ -184,7 +184,10 @@ async def test_tailor_builds_a_resume() -> None:
     result = await tailor.tailor(make_job())
 
     assert result.roles[0].company == "iCIMS"
-    assert result.skills == ["GTM Strategy", "Product Management"]
+    # The model's ordering leads; the rest of the master's skills are
+    # backfilled behind them, since a short list costs keyword matches.
+    assert result.skills[:2] == ["GTM Strategy", "Product Management"]
+    assert "MLOps" in result.skills
     assert result.tailoring_notes
 
 
