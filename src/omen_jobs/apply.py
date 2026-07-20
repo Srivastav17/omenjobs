@@ -33,6 +33,7 @@ from omen_jobs.core.logging import get_logger
 from omen_jobs.models.application import Application, ApplicationStatus, SubmitMode
 from omen_jobs.models.job import Job, JobStatus
 from omen_jobs.sites.forms import FORM_ADAPTERS
+from omen_jobs.sites.forms import reveal
 from omen_jobs.sites.forms.generic import GenericForm
 from omen_jobs.sites.forms.base import FieldKind, FillPlan, PlannedEntry
 from omen_jobs.storage.unit_of_work import UnitOfWork
