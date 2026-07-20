@@ -254,7 +254,30 @@ class ApplyService:
             if hasattr(adapter, "reveal_form"):
                 await adapter.reveal_form(target)
 
+            # A sign-in wall presents a form - usually two fields - and
+            # would otherwise be reported as a clean, fillable page. That
+            # is a false "safe to open", which is worse than a warning.
+            page_text = ""
+            try:
+                page_text = (await page.inner_text("body"))[:1200].lower()
+            except Exception:
+                pass
+            gated = any(
+                marker in page_text
+                for marker in ("sign in to", "join now", "sign up to", "log in to continue")
+            )
+
             fields = await adapter.discover(target)
+            if gated and len(fields) <= 4:
+                raise InterventionRequired(
+                    "This page shows a sign-in wall rather than an application "
+                    "form. Apply from the employer's own careers site, or sign "
+                    "in to that site yourself first.",
+                    reason=InterventionReason.LOGIN_REQUIRED,
+                    job_id=packet.job.id,
+                    url=packet.job.url,
+                )
+
             plan = adapter.plan(
                 fields,
                 profile=self._profile,
