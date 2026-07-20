@@ -72,6 +72,19 @@ DISCOVER_JS = """
 }
 """
 
+# Keys holding a value (a number, a name, a URL). A yes/no question that
+# happens to mention one of these must not be answered with it: "Do you
+# have 5+ years of experience?" is not asking for "18".
+_VALUE_KEYS = frozenset({
+    "years_experience", "notice_period", "expected_salary", "current_salary",
+    "current_company", "current_title", "city", "state", "country", "location",
+})
+
+_QUESTION = re.compile(
+    r"^\s*(do|does|are|is|have|has|will|would|can|did|were)\b", re.IGNORECASE
+)
+
+
 # Ordered: the first pattern that matches wins, so the specific ones come
 # before the general. "First name" must beat a bare "name", and "nature of
 # disability" must beat "disability".
@@ -85,6 +98,7 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     (r"git\s*hub", "github"),
     (r"\bwebsite\b|portfolio|personal site|blog", "portfolio"),
     (r"^city$|current city|city of residence", "city"),
+    (r"^state$|state of residence|province", "state"),
     (r"^country$|country of residence", "country"),
     (r"location|where are you based", "location"),
     (r"resume|^cv$|curriculum", "resume"),
@@ -158,6 +172,7 @@ def profile_answers(profile: Any) -> dict[str, str]:
     }
 
     if address is not None:
+        answers["state"] = str(getattr(address, "state", ""))
         city = str(getattr(address, "city", ""))
         country = str(getattr(address, "country", ""))
         answers["city"] = city
@@ -295,6 +310,11 @@ class GenericForm:
                 plan.unmapped.append(field)
                 continue
 
+            # A question wanting yes/no must not receive a stored value.
+            if key in _VALUE_KEYS and _QUESTION.match(field.label or ""):
+                plan.unmapped.append(field)
+                continue
+
             value = answers.get(key or "")
             if not value:
                 plan.unmapped.append(field)
@@ -337,8 +357,11 @@ class GenericForm:
                 kind = entry.field.kind
                 if kind is FieldKind.FILE:
                     await locator.set_input_files(entry.value)
+                    await target.wait_for_timeout(900)
                 elif kind is FieldKind.SELECT:
                     await locator.select_option(label=entry.value)
+                elif kind is FieldKind.COMBOBOX:
+                    await fill_combobox(target, locator, entry.value)
                 elif kind is FieldKind.CHECKBOX:
                     if entry.value.lower() in {"yes", "true", "1", "i acknowledge"}:
                         await locator.check()
@@ -352,6 +375,46 @@ class GenericForm:
                     "form.fill_failed", selector=entry.field.selector, error=str(exc)
                 )
         return failures
+
+
+async def fill_combobox(target: Any, locator: Any, value: str) -> None:
+    """Fill a react-select style combobox by picking a listed option.
+
+    ``fill()`` sets the DOM value without the keystrokes the component
+    listens for, so the widget keeps its own state, still shows
+    "Select...", and submits empty. Nine of Degreed's required fields
+    failed exactly this way.
+
+    Pressing Enter is not safe either - on a substring-filtered list it
+    takes the first entry, which is how typing "India" once selected
+    "British Indian Ocean Territory". The options are read and matched.
+
+    Args:
+        target: The page or frame.
+        locator: The combobox input.
+        value: The answer to select.
+
+    Raises:
+        ValueError: If no option matches confidently, so the caller
+            reports the field as one the user must complete.
+    """
+    await locator.click()
+    await target.wait_for_timeout(350)
+    await locator.type(value, delay=35)
+    await target.wait_for_timeout(700)
+
+    options: list[str] = await target.evaluate(
+        "() => [...document.querySelectorAll('[role=option]')].map(o => o.innerText.trim())"
+    )
+    if not options:
+        raise ValueError("no options appeared")
+
+    match = _closest_option(options, value)
+    if match is None:
+        raise ValueError(f"no option matching {value!r} among {len(options)}")
+
+    await target.locator("[role=option]", has_text=match).first.click()
+    await target.wait_for_timeout(250)
 
 
 def _selector_for(entry: dict[str, Any]) -> str | None:
