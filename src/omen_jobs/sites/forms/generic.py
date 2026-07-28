@@ -176,9 +176,17 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     # Words intervene: Accenture asks "Have you previously *been*
     # employed by Accenture?", which adjacency missed, sending a question
     # already answered in the profile to the model instead.
+    # "Have you ever worked for Broadridge as an employee..." names the
+    # company rather than "us", and uses "ever worked" not "previously
+    # employed", so the earlier pattern missed it and a question the
+    # profile answers went to the model. "ever worked/employed" and
+    # "worked/employed (for|at|with|by) <anything>" cover the common
+    # phrasings without matching "worked on" a project.
     (
         r"previously[\w\s]{0,10}?(employed|worked)|former employee"
-        r"|have you[\w\s]{0,14}?been employed|worked (for|at) (us|the company)",
+        r"|have you[\w\s]{0,14}?been employed"
+        r"|ever (been )?(employed|worked)"
+        r"|employed (for|at|with|by)\b|worked (for|at|by)\b",
         "previously_employed",
     ),
     (r"non-?compete", "non_compete"),
