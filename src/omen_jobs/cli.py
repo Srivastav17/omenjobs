@@ -770,6 +770,78 @@ def auth_logout(
     context.close()
 
 
+# Outcomes an application can be moved to. Kept in sync with the page's
+# filters so a status set here is one the applications view can show.
+_OUTCOMES = {
+    "applied": "application.confirmed",
+    "rejected": "application.rejected",
+    "interview": "application.interview_scheduled",
+    "scheduled": "application.interview_scheduled",
+    "round": "application.interview_round",
+    "offer": "application.offer",
+}
+
+
+@app.command()
+def outcome(
+    company: str = typer.Argument(..., help="Company name, or part of it."),
+    status: str = typer.Argument(
+        ..., help="applied | rejected | interview | round | offer"
+    ),
+    remark: str = typer.Option("", "--note", "-n", help="A note to keep with it."),
+) -> None:
+    """Record what happened to an application.
+
+    For when the outcome is known from somewhere this tool cannot read -
+    a phone call, a recruiter's message, an email while the mailbox is
+    not connected. The company name is matched against applied jobs; if
+    more than one matches, the choices are shown rather than guessed.
+    """
+    from omen_jobs.models.job import JobStatus
+    from omen_jobs.models.records import ActivityLog
+
+    action = _OUTCOMES.get(status.lower())
+    if action is None:
+        console.print(
+            f"[red]Unknown status '{status}'.[/red] "
+            f"Use one of: {', '.join(_OUTCOMES)}"
+        )
+        raise typer.Exit(1)
+
+    context = _load_context()
+    applied = context.uow.jobs.list_by_status(JobStatus.APPLIED, limit=500)
+    needle = company.strip().lower()
+    matches = [j for j in applied if needle in (j.company or "").lower()]
+
+    if not matches:
+        console.print(
+            f"[yellow]No applied job matches '{company}'.[/yellow] "
+            "Only applied jobs can take an outcome."
+        )
+        raise typer.Exit(1)
+    if len(matches) > 1:
+        console.print(f"[yellow]'{company}' matches several - be more specific:[/yellow]")
+        for job in matches:
+            console.print(f"  - {job.company}: {job.title}")
+        raise typer.Exit(1)
+
+    job = matches[0]
+    with context.uow.transaction():
+        context.uow.activity.record(
+            ActivityLog(
+                job_id=job.id,
+                site="manual",
+                action=action,
+                detail=remark or f"Set to {status} by hand.",
+            )
+        )
+
+    label = action.split(".", 1)[1].replace("_", " ")
+    console.print(f"[green]{job.company}[/green] - {job.title}: [bold]{label}[/bold]")
+    if remark:
+        console.print(f"  note: {remark}")
+
+
 @app.command()
 def forms() -> None:
     """Show application forms the browser extension has seen.
