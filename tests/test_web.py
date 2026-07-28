@@ -322,3 +322,15 @@ def test_stats_placeholder_is_unused(uow: UnitOfWork) -> None:
     """Guard that the fake stats object still matches what render reads."""
     html = render.dashboard(stats=FakeStats(), rows=[], threshold=70, analysed_count=0)
     assert "0/10" in html
+
+
+def test_server_answers_post_to_api_answer():
+    """The extension POSTs here; a missing do_POST returns 501 silently.
+
+    This method was lost once during an unrelated edit, and the only
+    symptom was the extension reporting it could not reach a server that
+    was running. A direct check is cheap insurance against a repeat.
+    """
+    from omen_jobs.web.server import _Handler
+
+    assert hasattr(_Handler, "do_POST"), "do_POST is missing - the extension will 501"

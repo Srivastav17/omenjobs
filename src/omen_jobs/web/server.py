@@ -233,6 +233,41 @@ class _Handler(BaseHTTPRequestHandler):
             key=lambda e: (order.get(e["outcome"], 9), (e["job"].company or "").lower()),
         )
 
+    def do_POST(self) -> None:  # noqa: N802 - name fixed by the base class
+        """Route a POST request from the browser extension.
+
+        Without this the base handler answers every POST with 501, and
+        the extension reports "Cannot reach OMEN" on a server that is in
+        fact running - which is exactly how it looked when this method
+        went missing.
+        """
+        route = urlparse(self.path).path.rstrip("/")
+
+        if route == "/api/form-seen":
+            self._record_form()
+            return
+        if route == "/api/applied":
+            self._record_applied()
+            return
+        if route != "/api/answer":
+            self._send_json({"error": "not found"}, status=404)
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            fields = api.parse_request(self.rfile.read(length))
+            resume = self._latest_resume_path()
+            payload = api.answer_fields(
+                fields, profile=self.context.profile, resume_path=resume
+            )
+            payload = self._add_resume_answers(payload)
+        except Exception as exc:
+            log.exception("web.api_failed")
+            self._send_json({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+            return
+
+        self._send_json(payload)
+
     def _record_form(self) -> None:
         """Note that the browser is sitting on an application form.
 
