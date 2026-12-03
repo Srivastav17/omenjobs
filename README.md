@@ -1,5 +1,26 @@
 # OMEN Jobs
 
+> **AI job-search and application agent. Local-first, human-in-the-loop.**
+
+## The problem
+
+A job search is mostly repetitive work: finding roles, judging fit, tailoring a resume, filling the same form again and again. Job seekers report spending around 46 hours on applications per search (2026 US survey). Most "auto-apply" tools fix that by removing the human, which means fabricated resume claims and applications sent in your name that you never reviewed.
+
+## The product call
+
+Automate the effort, keep the judgement. OMEN does the searching, scoring, tailoring and form-filling. It **never clicks submit** and **never invents experience**; every tailored resume is checked against your master resume before it can be used. Data stays on your machine, and the AI provider is your choice (OpenAI or local Ollama).
+
+## How it works
+
+`Discover` (Greenhouse, Lever, Ashby) → `Score` fit against your resume, with reasoning → `Tailor` a per-job resume → `Review` for fabrication and gaps → `Fill` the form, then hand the browser to you.
+
+Built solo, end to end: product definition, architecture, AI evaluation guardrails and tests.
+
+---
+
+## Technical README
+
+
 An AI job search and application assistant that runs on your machine.
 SQLite for storage, Playwright for the browser, and your choice of AI
 provider.
